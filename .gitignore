@@ -1,0 +1,29 @@
+# Local records and preferences
+牌谱/
+*.sqlite*
+*.log
+桌面主题.txt
+
+# Credentials and local overrides
+.env
+.env.*
+*.key
+*.pem
+*.local
+secrets.*
+
+# Build outputs and environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+build/
+dist/
+*.exe
+*.spec
+*.zip
+.pytest_cache/
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

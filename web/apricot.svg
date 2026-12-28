@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 230 310">
+<defs>
+ <path id="p" d="M0 0C-2-4-13-9-11-18Q-8-27-1-23L0-21Q4-27 9-22C16-12 4-3 0 0Z" fill="#e5bf78" fill-opacity=".14"/>
+ <g id="bl">
+  <use href="#p"/><use href="#p" transform="rotate(72)"/><use href="#p" transform="rotate(144)"/><use href="#p" transform="rotate(216)"/><use href="#p" transform="rotate(288)"/>
+  <g stroke-width=".85"><path d="M0 0l-5-11m5 11 3-14M0 0l10-5M0 0l11 7M0 0l2 10M0 0l-8 9M0 0l-11-2"/><path stroke-linecap="round" stroke-width="3.2" d="M-5-11h.1M3-14h.1M10-5h.1M11 7h.1M2 10h.1M-8 9h.1M-11-2h.1"/></g>
+  <circle r="3.7" fill="#f3cc89"/>
+ </g>
+ <g id="leaf"><path d="M0 0Q1-28 39-38C27-24 28-7 0 0Z" fill="#e6be76" fill-opacity=".2"/><path d="M0 0Q15-13 31-31M10-11l5-11m3 4 6-1" stroke-width=".8"/></g>
+ <g id="bud"><path d="M0 0C-21-14-2-32 5-17C10-7 2-3 0 0Z" fill="#e8c077" fill-opacity=".46"/><path d="M-7-10L0-3 4-11"/></g>
+</defs>
+<g fill="none" stroke="#edca86" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round">
+ <path d="M-9 305Q27 288 52 222L65 192 93 164 111 146 134 107 160 85 180 52 182 30M-8 293L17 274 51 212 61 188 94 161 109 145 131 104 160 85"/>
+ <path d="M36 250L32 195 47 143 45 111 54 56M31 247L29 195 45 142M47 134L82 101 91 70 110 54M46 110L33 91 33 65M58 207L117 192 139 179 176 172M64 201L110 192M129 185L164 145 188 134M121 128L118 92 109 78M166 73L197 68"/>
+ <use href="#leaf" transform="translate(52 87) scale(.54)"/><use href="#leaf" transform="translate(118 105) rotate(-27) scale(.74)"/><use href="#leaf" transform="translate(30 222) rotate(-64) scale(.8)"/><use href="#leaf" transform="translate(87 196) rotate(60) scale(.8)"/><use href="#leaf" transform="translate(160 148) scale(.68)"/>
+ <use href="#bud" transform="translate(54 56) rotate(20) scale(.78)"/><use href="#bud" transform="translate(180 34) rotate(25) scale(.7)"/><use href="#bud" transform="translate(201 67) rotate(80) scale(.64)"/><use href="#bud" transform="translate(109 54) rotate(45) scale(.8)"/><use href="#bud" transform="translate(32 70) rotate(-32) scale(.5)"/>
+ <use href="#bl" transform="translate(161 88) rotate(15) scale(.83)"/><use href="#bl" transform="translate(127 132) rotate(-15) scale(.72)"/><use href="#bl" transform="translate(174 170) rotate(12) scale(.95)"/><use href="#bl" transform="translate(83 95) rotate(12) scale(.72)"/><use href="#bl" transform="translate(43 153) rotate(46) scale(1.28)"/><use href="#bl" transform="translate(75 170) scale(.62)"/><use href="#bl" transform="translate(46 226) scale(.75)"/>
+ <path fill="#edca86" d="M128 254Q130 242 143 239Q145 251 128 254ZM196 113Q202 98 213 111Q206 117 196 113ZM88 30Q73 31 80 18Q91 19 88 30Z"/>
+</g></svg>

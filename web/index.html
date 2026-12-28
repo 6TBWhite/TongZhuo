@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="moon">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>同桌 · 双人德州练习</title><link rel="icon" href="/favicon.ico"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="salon.css"><link rel="stylesheet" href="evening.css"><link rel="stylesheet" href="themes.css">
+<svg width="0" height="0" aria-hidden="true" class="artSource">
+<defs>
+ <path id="spade" d="M0 -17C-3 -10 -14 -6 -14 2A8 8 0 0 0 -1.7 9Q-2 13 -6 17H6Q2 13 1.7 9A8 8 0 0 0 14 2C14 -6 3 -10 0 -17Z"/>
+ <symbol id="deckMark" viewBox="0 0 210 140">
+   <circle cx="111" cy="68" r="58" fill="none" stroke="currentColor" stroke-width=".7" opacity=".55"/>
+   <circle cx="111" cy="68" r="63" fill="none" stroke="currentColor" stroke-dasharray="2 5" stroke-width="1" opacity=".6"/>
+   <g transform="translate(81 74) rotate(-15)">
+    <rect x="-33" y="-46" width="66" height="92" rx="6" fill="currentColor" stroke="#fff3d4" stroke-width="2"/>
+    <g fill="none" stroke="#f9d396" stroke-width="1.1">
+     <rect x="-28" y="-41" width="56" height="82" rx="4"/>
+     <path d="M0 -40 28 0 0 40 -28 0ZM0 -33 23 0 0 33 -23 0Z"/>
+    </g>
+    <use href="#spade" fill="#f9d396"/>
+   </g>
+   <g transform="translate(130 70) rotate(13)">
+    <rect x="-33" y="-46" width="66" height="92" rx="6" fill="#fffbf0" stroke="#f6ddaf" stroke-width="1.5"/>
+    <rect x="-28" y="-41" width="56" height="82" rx="4" fill="none" stroke="#d6ad68"/>
+    <use href="#spade" fill="currentColor"/>
+    <path d="M-23 -26 -19 -36 -15 -26 M-21 -30H-17 M23 26 19 36 15 26 M21 30H17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+   </g>
+   <path d="M34 11l2 7 7 2-7 2-2 7-2-7-7-2 7-2ZM182 93l2 7 7 2-7 2-2 7-2-7-7-2 7-2Z" fill="#b88946"/>
+ </symbol>
+</defs></svg>
+<header><div class="brand"><svg class="crest" viewBox="0 0 58 58" aria-hidden="true">
+<circle cx="29" cy="29" r="24" fill="none" stroke="currentColor" stroke-width="2"/>
+<circle cx="29" cy="29" r="20" fill="none" stroke="currentColor" stroke-dasharray="10 5.71"/>
+<use href="#spade" transform="translate(29 28) scale(.87)" fill="currentColor"/></svg>同桌<small>双人德州　·　练习桌</small></div>
+<button id="opponentMode" aria-haspopup="dialog" aria-controls="deskOptions" hidden><span id="level"></span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5"/></svg></button>
+<nav><button id="learn">新手教程</button><button id="help">规则</button><button id="choose"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="10" y="4" width="11" height="16" rx="2" transform="rotate(12 15 12)"/><path d="M8 19l-4 1-3-15 7-1m6 6 2 3-2 2-1-3z"/></svg>换桌</button></nav></header>
+<main>
+<section class="play">
+<div class="info"><span id="hand"></span><div id="rounds" aria-label="牌局进度"></div><span class="blinds">小盲 <b>5</b>　大盲 <b>10</b></span></div>
+<div class="stage">
+<div class="wood" aria-hidden="true"><div class="felt"><i></i><i></i></div></div>
+<div class="pack" aria-hidden="true"><div class="back card"><b>❀</b></div></div>
+<div class="seat" id="opp"></div>
+<div id="tableTalk" role="status" hidden></div>
+<div class="center"><div id="pot"></div><div id="board" class="cards"></div></div>
+<div class="seat" id="me"></div>
+</div>
+<div id="turnbar" role="status" aria-atomic="true" hidden><b id="turnFlag"></b><div id="lastPlay"></div><div id="status"></div></div>
+<div class="rail">
+<div id="sizing" hidden></div>
+<div id="caption"></div>
+<div class="actions" id="actions"></div>
+</div>
+</section>
+<aside>
+<div class="cover"><svg class="deckArt" aria-hidden="true"><use href="#deckMark"/></svg><div><small>双 人 德 州</small><h2 id="title">对手</h2><span id="mode"></span></div></div>
+<div class="tabs"><button id="logTab"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h4"/></svg>牌谱</button><button id="talkTab"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 17V6Q4 4 6 4H18Q20 4 20 6V15Q20 17 18 17H11L5 21V17Z"/><path d="M8 9h8m-8 4h5"/></svg>聊天</button></div>
+<div id="feed"></div>
+<div id="talkbox" hidden>
+<textarea maxlength="240" id="line" rows="2" placeholder="跟对手说点什么…" aria-label="桌边聊天" title="回车发送，Shift + 回车换行"></textarea>
+<div class="actions"><span id="hint"></span><button id="reply" class="gold">发送 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 18-7-7 18-3-8-8-3Zm8 3L21 3"/></svg></button></div></div>
+<div id="invite"><button id="inviteBtn">设置模型接口</button></div>
+</aside>
+</main>
+<footer>
+<button id="preferences" aria-haspopup="dialog" aria-controls="deskOptions" title="牌桌设置 · 打法、聊天、动效与主题"><svg viewBox="0 0 24 24" aria-hidden="true">
+<path d="M10 2h4l.52 2.54 1.85.78 2.17-1.44 2.8 2.82-1.45 2.15.76 1.85L23 11v3l-2.49.55-.74 1.81 1.34 2.03-2.8 2.82-2.05-1.4-1.83.76L14 23h-4l-.52-2.5-1.86-.77-2.16 1.42-2.8-2.8 1.42-2.17-.75-1.83L1 14v-3.8l2.36-.52.77-1.86-1.36-2.08L5.6 3l2.03 1.38 1.88-.65Z" transform="translate(1.2 1.2) scale(.89)"/><circle cx="12" cy="12" r="3.3"/></svg>设置</button>
+<span id="saved"></span><button id="copy">复制复盘</button></footer>
+<div id="error" role="alert" hidden></div>
+<dialog id="deskOptions" aria-labelledby="optionsTitle" closedby="any">
+<button class="close" aria-label="关闭设置">×</button><h2 id="optionsTitle">牌桌设置</h2>
+<button id="apiOpen" class="apiEntry" aria-haspopup="dialog">模型接口<small id="apiSummary"></small></button>
+<div class="options">
+  <button id="onlineNow" aria-pressed="false">桌边聊天<small>每条 1 次</small></button>
+  <button id="personal" role="switch" aria-checked="false">全程模型出牌<small id="personalFee"></small></button>
+  <button id="initiative" aria-pressed="true" title="遇到全下、大注或后段的大底池，交给模型决定。">关键牌交给模型<small id="allowance"></small></button>
+  <button id="banter" aria-pressed="true" title="对手偶尔主动聊天。关掉后仍会回复你的消息。">主动搭话<small id="banterCount"></small></button>
+  <button id="motion">桌面动效<small>发牌、下注与摊牌</small></button>
+</div>
+<h3 id="sceneTitle">桌面主题</h3>
+<div id="swatches" role="group" aria-labelledby="sceneTitle">
+  <button data-theme="moon"><span aria-hidden="true"><i></i></span>月夜</button>
+  <button data-theme="tea"><span aria-hidden="true"><i></i></span>午后红茶</button>
+  <button data-theme="tide"><span aria-hidden="true"><i></i></span>听潮</button>
+  <button data-theme="fire"><span aria-hidden="true"><i></i></span>围炉</button>
+</div>
+</dialog>
+<dialog id="apiSettings" aria-labelledby="apiTitle">
+<button class="close" aria-label="关闭接口设置">×</button>
+<small>同 桌　 /　可 选</small><h2 id="apiTitle">模型接口</h2>
+<p>使用支持 Chat Completions 的接口。只玩本地对局，无需填写。</p>
+<label>API 地址<input id="apiUrl" type="url" placeholder="https://api.example.com/v1" autocomplete="off" spellcheck="false" maxlength="768"></label>
+<label>模型名<input id="apiModel" placeholder="服务商提供的模型 ID" autocomplete="off" spellcheck="false" maxlength="160"></label>
+<label>API Key<input id="apiKey" type="password" placeholder="仅本次运行有效，本机接口可留空" autocomplete="off" spellcheck="false" maxlength="1536"></label>
+<p id="apiPrivacy">启用后可聊天。只在聊天或使用模型时发送近期桌边消息、公开牌局和出牌所需的对手底牌。服务商可能收费，请只填写信任的接口。</p>
+<p id="replaceNotice" hidden>修改时请重填密钥。替换或清除会关掉自动调用，不改变手牌；已发出的请求可能仍会计费。</p>
+<div id="apiError" role="alert"></div>
+<div class="actions"><button id="forgetApi" hidden>清除配置</button><button id="saveApi" class="gold">启用模型接口</button></div>
+</dialog>
+<dialog id="settings" aria-labelledby="seatTitle">
+<button class="close" aria-label="关闭">×</button>
+<div class="seatCover"><svg class="deckArt" aria-hidden="true"><use href="#deckMark"/></svg><small>同 桌　 /　双 人 德 州</small><h2 id="seatTitle">选择对手难度</h2></div>
+<div id="modes">
+<button data-choice="easy"><b>新手</b>爱跟注</button>
+<button data-choice="mid"><b>熟手</b>会算赔率</button>
+<button data-choice="hard"><b>高手</b>也会诈唬</button>
+</div>
+<button class="apiEntry" id="setupApi" aria-haspopup="dialog">模型接口<small id="setupStatus"></small></button>
+<label id="watch"><input type="checkbox" id="online"> 桌边聊天<span>每条 1 次</span></label>
+<label id="autoWatch"><input type="checkbox" id="auto"> 关键牌交给模型<span>每手最多 1 次</span></label>
+<label id="speakWatch"><input type="checkbox" id="tease"> 对手主动搭话<span>每手最多 1 次</span></label>
+<label id="startMode"><input type="checkbox" id="sitPersonal"> 全程模型出牌<span>每步 1 次</span></label>
+<p id="cost"></p>
+<button class="gold wide" id="start">带 1,000 练习筹码入座</button>
+</dialog>
+<dialog id="manual"><button class="close" aria-label="关闭">×</button><small>同 桌　 /　桌 边 规 矩</small><h2>桌边速查</h2><button id="ruleRanks">牌型图例 · 从大到小</button>
+<p>每人 1,000 筹码，庄位 D 轮换。庄家下小盲，翻牌前先行动；翻牌后，另一位先说话。用两张底牌和五张公共牌中最强的五张比大小。</p>
+<p>过牌不添筹码，跟注补齐差额，弃牌放弃这一手。加到的金额含你本轮已下的筹码；上限按两人中较短的一方算，多出来的不用推入底池。</p>
+<p>点彩色筹码累加，右键点筹码减去，弯箭头撤回调额。点击数字可以直接输入，也能在数字上滚动鼠标，每次调 1，按住 Shift 调 10。最小、半池、满池和全下都只是预选；点下方确认按钮才出牌。</p>
+<p>从大到小：同花顺、四条、葫芦、同花、顺子、三条、两对、一对、高牌。平局平分，没人跟注就不亮牌。</p>
+<p>默认三档由本地算法出牌。点「设置」可配置模型接口。聊天每条请求一次；关键牌交给模型、主动搭话各自每手最多一次。开启「全程模型出牌」后，每个决定请求一次，随出牌搭话不额外调用。拨回原难度不重新发牌，已发出的请求可能仍会计费。</p>
+<p>公开牌谱与聊天自动保存在程序旁的「牌谱」文件夹。刷新网页可以继续本桌；关闭网页约四分钟后，本地服务结束。练习筹码无兑换或奖励。<!--runtime-notices--></p>
+</dialog>
+<dialog id="lesson" aria-labelledby="lessonTitle">
+<button class="close" aria-label="关闭教程">×</button>
+<small id="lessonMode">新手教程　 /　练习牌 · 不记输赢</small>
+<h2 id="lessonTitle"></h2>
+<div id="mat">
+  <div class="lessonRow"><span id="theirStack"></span><div id="theirCards" class="cards"></div></div>
+  <div id="lessonPot"></div>
+  <div id="community" class="cards"></div>
+  <div class="lessonRow"><span id="yourStack"></span><div id="yourCards" class="cards"></div></div>
+</div>
+<div id="coach" aria-live="polite"></div>
+<div id="lessonSize" hidden></div><div id="practice"></div><div id="lessonError" role="alert"></div>
+<div id="lessonTools"><button id="backStep">← 上一步</button><button id="tip">提示</button><button id="ranks">牌型大小</button><button id="exitLesson">收起 · 回牌桌</button></div>
+</dialog>
+<dialog id="rankSheet" aria-labelledby="rankHeading">
+<button class="close" aria-label="关闭牌型表">×</button><small>从大到小　/　花色不分大小</small><h2 id="rankHeading">五张牌怎么比？</h2>
+<div id="examples"></div>
+<p>同类先比组成牌型的点数，再比剩下的牌。A 最大，也能在 A 2 3 4 5 里当 1。五张完全一样就平分。</p>
+<button id="closeRanks" class="gold wide">明白了</button>
+</dialog>
+<script src="wager.js"></script><script src="table.js"></script><script src="room.js"></script><script src="lesson.js"></script></html>
