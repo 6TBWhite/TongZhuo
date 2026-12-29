@@ -54,6 +54,7 @@ class Hand:
         self.mode, self.num, self.btn = mode, num, button
         self.names = ["玩家", "对手"]
         self.opening = tuple(stacks)
+        self.invested = [0,0]
         self.stack = list(stacks)
         self.bet = [0,0]
         self.pot = self.street = 0
@@ -71,6 +72,7 @@ class Hand:
         self.history.append(message)
 
     def pay(self,i,amount):
+        self.invested[i] += amount
         self.bet[i] += amount
         self.stack[i] -= amount
         self.pot += amount
@@ -163,8 +165,26 @@ def key_spot(view):
         return "大底池"
     return ""
 
+class Choice(tuple):
+    """Still unpacks as (action, total) for the dealer and the offline lesson."""
+    def __new__(cls, action, total, basis):
+        move = super().__new__(cls, (action, total))
+        move.basis = basis
+        return move
+
+def equity(view,n):
+    """Only this seat's visible cards, never the dealer's draw order."""
+    cards,board = view["holes"][1],view["board"]
+    unseen = list(set(DECK)-set(cards+board))
+    wins = 0
+    for _ in range(n):
+        sample = rng.sample(unseen,7-len(board))
+        full = board+sample[2:]
+        a,b = score(cards+full),score(sample[:2]+full)
+        wins += 1 if a>b else .5 if a==b else 0
+    return wins/n
+
 def bot(view, aggression=0.3):
-    """Equity from visible cards only. No dealer handle, no actual draw order."""
     opts, level = view["legal"],view["mode"]
     due = opts.get("call",0)
     stay = ("call" if due else "check",0)
@@ -172,30 +192,38 @@ def bot(view, aggression=0.3):
     lean = view.get("lean","even")
     caution = {"careful":.09, "curious":-.08, "press":-.04}.get(lean,0)
     pressure = {"careful":-.12, "curious":-.06, "press":.18}.get(lean,0)
+    # Describe only the branch actually taken. Never sample again for a reason.
+    tone = {"careful":"偏谨慎，", "curious":"偏想跟，", "press":"偏想施压，"}.get(lean,"")
     if level=="easy":
-        if due and rng.random()<(.09 if due<=view["pot"]*.45 else .32)+caution:
-            return "fold",0
+        small = due<=view["pot"]*.45
+        feel = "新手不估牌力，"+tone
+        if due and rng.random()<(.09 if small else .32)+caution:
+            return Choice("fold",0,feel+("小注也偶尔放掉" if small else "要补的相对底池较多，随机放掉"))
         if "raise" in opts and rng.random()<.13+pressure:
-            return "raise",opts["raise"][0]
-        return stay
-    cards,board = view["holes"][1],view["board"]
-    unseen = list(set(DECK)-set(cards+board))
-    n = 160 if level=="mid" else 650
-    wins = 0
-    for _ in range(n):
-        sample = rng.sample(unseen,7-len(board))
-        full = board+sample[2:]
-        a,b = score(cards+full),score(sample[:2]+full)
-        wins += 1 if a>b else .5 if a==b else 0
-    eq = wins/n
+            return Choice("raise",opts["raise"][0],feel+"随机用最小额度试探")
+        return Choice(*stay,feel+("这次随注，不加码" if due else "不用补，没选试探"))
+    eq = equity(view,160 if level=="mid" else 650)
     hard = level=="hard"
     price = due/(view["pot"]+due)
     margin = (.055 + (.4-aggression)*.16 if hard else .03) if due>10 else 0
-    if due and eq<price+margin+caution and rng.random()>(.035 if hard else .17):
-        return "fold",0
+    feel = tone+("抽样落后" if eq<.4 else "抽样接近五五开" if eq<=.6 else "抽样占优")
+    short = due and eq<price+margin+caution
+    if short and rng.random()>(.035 if hard else .17):
+        why = "连跟注成本也不值" if eq<price else "够基础赔率，但没过这次的风险门槛"
+        return Choice("fold",0,feel+"，"+why)
     bluff = hard and not due and rng.random()<.115 and eq<.4
-    if "raise" in opts and (bluff or (eq>(.60 if not due else .67)-pressure/2 and rng.random()<(.8 if hard else .48)+pressure)):
+    value = eq>(.60 if not due else .67)-pressure/2
+    if "raise" in opts and (bluff or (value and rng.random()<(.8 if hard else .48)+pressure)):
         lo,hi = opts["raise"]
         size = int((view["pot"]+due)*rng.choice([.48,.66,.8] if hard else [.5]))
-        return "raise", min(hi,max(lo,max(view["bets"])+size))
-    return stay
+        return Choice("raise",min(hi,max(lo,max(view["bets"])+size)),
+                      feel+("，这次选了诈唬" if bluff else "，达到主动加码的门槛"))
+    if short:
+        why = "没过跟注门槛，这次破例跟了"
+    elif due:
+        why = "达到跟注门槛" if eq>=price else "放宽了门槛，按基础赔率本来不够跟"
+    else:
+        why = "不用补筹码"
+    if "raise" in opts:
+        why += "，达到加码门槛但这次没加" if value else "，没到加码门槛"
+    return Choice(*stay,feel+"，"+why)

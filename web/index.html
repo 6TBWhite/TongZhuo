@@ -42,7 +42,7 @@
 <div class="center"><div id="pot"></div><div id="board" class="cards"></div></div>
 <div class="seat" id="me"></div>
 </div>
-<div id="turnbar" role="status" aria-atomic="true" hidden><b id="turnFlag"></b><div id="lastPlay"></div><div id="status"></div></div>
+<div id="turnbar" role="status" aria-atomic="true" hidden><b id="turnFlag"></b><div id="status"></div></div>
 <div class="rail">
 <div id="sizing" hidden></div>
 <div id="caption"></div>
@@ -68,10 +68,11 @@
 <button class="close" aria-label="关闭设置">×</button><h2 id="optionsTitle">牌桌设置</h2>
 <button id="apiOpen" class="apiEntry" aria-haspopup="dialog">模型接口<small id="apiSummary"></small></button>
 <div class="options">
-  <button id="onlineNow" aria-pressed="false">桌边聊天<small>每条 1 次</small></button>
+  <button id="onlineNow" aria-pressed="false">桌边聊天<small>连发可合并</small></button>
   <button id="personal" role="switch" aria-checked="false">全程模型出牌<small id="personalFee"></small></button>
   <button id="initiative" aria-pressed="true" title="遇到全下、大注或后段的大底池，交给模型决定。">关键牌交给模型<small id="allowance"></small></button>
   <button id="banter" aria-pressed="true" title="对手偶尔主动聊天。关掉后仍会回复你的消息。">主动搭话<small id="banterCount"></small></button>
+  <button id="react" aria-pressed="false" title="开启后，确认亮牌会请对手回应。对手可以接话、亮牌或沉默。设置会记在本机。">亮牌时接话<small>每次亮牌 1 次</small></button>
   <button id="motion">桌面动效<small>发牌、下注与摊牌</small></button>
 </div>
 <h3 id="sceneTitle">桌面主题</h3>
@@ -89,8 +90,8 @@
 <label>API 地址<input id="apiUrl" type="url" placeholder="https://api.example.com/v1" autocomplete="off" spellcheck="false" maxlength="768"></label>
 <label>模型名<input id="apiModel" placeholder="服务商提供的模型 ID" autocomplete="off" spellcheck="false" maxlength="160"></label>
 <label>API Key<input id="apiKey" type="password" placeholder="仅本次运行有效，本机接口可留空" autocomplete="off" spellcheck="false" maxlength="1536"></label>
-<p id="apiPrivacy">启用后可聊天。只在聊天或使用模型时发送近期桌边消息、公开牌局和出牌所需的对手底牌。服务商可能收费，请只填写信任的接口。</p>
-<p id="replaceNotice" hidden>修改时请重填密钥。替换或清除会关掉自动调用，不改变手牌；已发出的请求可能仍会计费。</p>
+<p id="apiPrivacy">启用后可聊天。请求会带上本桌近期消息、公开牌局、对手的打法和出牌所需的对手底牌。换接口后不转发之前的聊天。服务商可能收费，请只填写信任的接口。</p>
+<p id="replaceNotice" hidden>修改时请重填密钥。替换或清除会关闭全程出牌、关键牌与主动搭话，不改变手牌；已发出的请求可能仍会计费。</p>
 <div id="apiError" role="alert"></div>
 <div class="actions"><button id="forgetApi" hidden>清除配置</button><button id="saveApi" class="gold">启用模型接口</button></div>
 </dialog>
@@ -103,7 +104,7 @@
 <button data-choice="hard"><b>高手</b>也会诈唬</button>
 </div>
 <button class="apiEntry" id="setupApi" aria-haspopup="dialog">模型接口<small id="setupStatus"></small></button>
-<label id="watch"><input type="checkbox" id="online"> 桌边聊天<span>每条 1 次</span></label>
+<label id="watch"><input type="checkbox" id="online"> 桌边聊天<span>连发可合并</span></label>
 <label id="autoWatch"><input type="checkbox" id="auto"> 关键牌交给模型<span>每手最多 1 次</span></label>
 <label id="speakWatch"><input type="checkbox" id="tease"> 对手主动搭话<span>每手最多 1 次</span></label>
 <label id="startMode"><input type="checkbox" id="sitPersonal"> 全程模型出牌<span>每步 1 次</span></label>
@@ -114,8 +115,8 @@
 <p>每人 1,000 筹码，庄位 D 轮换。庄家下小盲，翻牌前先行动；翻牌后，另一位先说话。用两张底牌和五张公共牌中最强的五张比大小。</p>
 <p>过牌不添筹码，跟注补齐差额，弃牌放弃这一手。加到的金额含你本轮已下的筹码；上限按两人中较短的一方算，多出来的不用推入底池。</p>
 <p>点彩色筹码累加，右键点筹码减去，弯箭头撤回调额。点击数字可以直接输入，也能在数字上滚动鼠标，每次调 1，按住 Shift 调 10。最小、半池、满池和全下都只是预选；点下方确认按钮才出牌。</p>
-<p>从大到小：同花顺、四条、葫芦、同花、顺子、三条、两对、一对、高牌。平局平分，没人跟注就不亮牌。</p>
-<p>默认三档由本地算法出牌。点「设置」可配置模型接口。聊天每条请求一次；关键牌交给模型、主动搭话各自每手最多一次。开启「全程模型出牌」后，每个决定请求一次，随出牌搭话不额外调用。拨回原难度不重新发牌，已发出的请求可能仍会计费。</p>
+<p>从大到小：同花顺、四条、葫芦、同花、顺子、三条、两对、一对、高牌。平局平分，弃牌后不用亮牌。结算时可以点选自己的一张或两张底牌，再按亮牌按钮。点已选的牌可取消。</p>
+<p>默认三档由本地算法出牌。点「设置」可配置模型接口。轮到你时，消息发出后等两秒，调注可多等一会儿；出牌就立即送出。连发可合并，已经发出的请求可能分别计费。关键牌交给模型、主动搭话各自每手最多一次。开启「全程模型出牌」后，每个决定请求一次，随出牌搭话不额外调用。开启「亮牌时接话」后，每次确认亮牌会请求一次；只亮牌不额外请求。拨回原难度不重新发牌，已发出的请求可能仍会计费。</p>
 <p>公开牌谱与聊天自动保存在程序旁的「牌谱」文件夹。刷新网页可以继续本桌；关闭网页约四分钟后，本地服务结束。练习筹码无兑换或奖励。<!--runtime-notices--></p>
 </dialog>
 <dialog id="lesson" aria-labelledby="lessonTitle">

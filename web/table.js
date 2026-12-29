@@ -197,54 +197,57 @@ const salon=(()=>{
   }
   // Use public actions, not chat or the final log line: a call may also deal a new street.
   function turnSummary(h,winner){
-    const bar=by('turnbar'),flag=by('turnFlag'),lastPlay=by('lastPlay'),status=by('status');
+    const bar=by('turnbar'),flag=by('turnFlag'),status=by('status');
     const mine=h.turn===0,done=!!h.result;
     bar.hidden=false;
     bar.dataset.turn=done?'end':mine?'me':'opp';
     flag.textContent=done?(h.show?'摊牌':'本手结束'):mine?'轮到你了':'轮到对手';
     const moves=h.recent||[];
-    const last=moves.at(-1),prev=moves.at(-2);
-    const name=m=>m.actor?'对手':'你';
     const describe=m=>({
       fold:'弃牌',check:'过牌',call:'跟注 '+number(m.paid),
       raise:'加到 '+number(m.total),bet:'下注 '+number(m.total)
     })[m.action]+(m.allIn?' · 全下':'');
-    lastPlay.replaceChildren();
-    if(!last){
-      // Tables opened with an older dealer still have the public log.
-      const log=h.history.filter(x=>/^(玩家|对手) (加到|下注|过牌|跟注|弃牌)/.test(x));
-      lastPlay.textContent=log.length?log.at(-1).replace(/^玩家/,'你'):h.history[0].replace(/^玩家/,'你').replace('玩家 大盲','你 大盲');
-    }else{
-      const changed=last.street!==h.street;
-      if(prev&&prev.actor===last.actor&&prev.street!==last.street){
-        put(lastPlay,'span',name(prev)+describe(prev)+' → ');
-        put(lastPlay,'b',last.street+'后'+describe(last));
-      }else if(mine&&changed&&last.actor===0&&prev?.actor===1){
-        put(lastPlay,'span','上轮对手'+describe(prev)+'，你'+describe(last));
-      }else{
-        if(changed&&!done)put(lastPlay,'span','上轮 ');
-        put(lastPlay,'b',name(last)+describe(last));
-      }
-    }
+    const name=i=>i?'对手':'你';
+    const first=h.board.length?1-h.button:h.button;
     status.replaceChildren();
+    status.title=moves.map(m=>m.street+' · '+name(m.actor)+describe(m)).join('\n');
     if(done){
-      status.textContent=winner===-1?'平分底池':(winner===0?'你赢了　+':'对手赢了　你 −')+number(Math.abs(h.net));
-    }else if(mine){
-      const due=h.legal.call||0;
-      if(due){
-        put(status,'span','你已下 '+number(h.bets[0]));
-        put(status,'b',(due===h.stacks[0]?'全下跟注 ':'跟注补 ')+number(due));
+      const last=moves.at(-1);
+      if(last)put(status,'div',name(last.actor)+' '+describe(last),'finishMove');
+      put(status,'strong',winner===-1?'平分底池':(winner===0?'你赢了　+':'对手赢了　你 −')+number(Math.abs(h.net)));
+      return;
+    }
+    for(const i of [first,1-first]){
+      const seat=put(status,'div','','callSeat');
+      seat.dataset.seat=i;
+      put(seat,'strong',name(i),'callName');
+      const move=moves.find(m=>m.actor===i&&m.street===h.street);
+      const paid=h.bets[i],due=h.legal.call||0;
+      const blind=!h.board.length&&!move?(i===h.button?'小盲 ':'大盲 ')+number(paid):'';
+      if(i!==h.turn){
+        put(seat,'div',move?describe(move):blind||(i?'等你':'后手'),move||blind?'':'muted');
+      }else if(i===0){
+        put(seat,'strong',due?(due===h.stacks[0]?'全下跟注 ':'跟注差 ')+number(due):'可过牌','callPrice');
       }else{
-        put(status,'span',!h.board.length?'盲注已齐':h.bets[0]?'本轮已齐':last?.street!==h.street?'这轮你先':'无人下注');
-        put(status,'b','可以过牌');
+        put(seat,'div','在想','muted');
       }
-    }else{
-      status.textContent='等对手出牌';
     }
   }
   function paint(h){
     const prev=last,deal=!prev||prev.num!==h.num;
-    if(!deal&&prev.history.length===h.history.length)return ()=>{};
+    if(!deal&&prev.history.length===h.history.length){
+      // A voluntary reveal is not another showdown. Only flip the new cards.
+      if(!h.result||h.show)return ()=>{};
+      last=h;
+      const hand=cardRow(by('opp').children[1],h.holes[1],2,true);
+      return ()=>{
+        if(!enabled||document.hidden)return;
+        let delay=0;
+        h.holes[1].forEach((code,i)=>{
+          if(code&&!prev.holes[1][i]){turnCard(hand[i],delay);delay+=115}
+        });
+      };
+    }
     last=h;
     stop();
     const winner=!h.result?null:h.net===0?-1:h.net>0?0:1;
@@ -259,11 +262,22 @@ const salon=(()=>{
         if(winning.has(c.dataset.key))c.classList.add('best');
       }
     }
-    const pot=by('pot'),target=pot.querySelector('.pile'),status=by('status');
+    const pot=by('pot');
     pot.replaceChildren();
     const stack=put(pot,'div','','pile');
-    chips(stack,h.pot);put(pot,'span',h.result?'本手底池':'总底池');put(pot,'strong',number(h.pot));
-    pot.title='这一手双方已放入的全部筹码，包含本轮下注。';
+    chips(stack,h.pot);
+    put(pot,'span',h.result?'本手底池':'总底池');
+    put(pot,'strong',number(h.pot));
+    if(h.invested){
+      for(const i of [1,0]){
+        const item=put(pot,'div','','portion');
+        item.dataset.seat=i;
+        put(item,'b',i?'对手':'你');
+        put(item,'span',number(h.invested[i]));
+        if(!h.result&&h.board.length&&h.bets[i])put(item,'small','(+'+number(h.bets[i])+')');
+      }
+    }
+    pot.title='每人这手共投入多少。括号是其中本轮已下的筹码，不另加。';
     turnSummary(h,winner);
     if(h.turn===0&&enabled&&!document.hidden){
       play(by('turnFlag'),[{transform:'translateY(3px)',opacity:.72},{transform:'translateY(0)',opacity:1}],230,0);

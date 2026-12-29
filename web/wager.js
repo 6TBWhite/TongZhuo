@@ -6,7 +6,7 @@ const wager = (() => {
     b.type='button';b.title=title;b.setAttribute('aria-label',title);b.onclick=click;
     return b;
   }
-  function mount(box,h,commit,submit,initial){
+  function mount(box,h,commit,submit,initial,onAdjust){
     const [low,high]=h.legal.raise, paid=h.bets[0], due=h.legal.call||0;
     const whole=h.pot+due, current=Math.max(...h.bets);
     const label=current?'加到':'下注',allIn=high===h.stacks[0]+paid;
@@ -21,7 +21,7 @@ const wager = (() => {
     const rack=put(box,'div','','rack');
     const dial=put(box,'div','','dial');
     const shortcuts=put(box,'div','','shortcuts');
-    const info=put(box,'output','','projection');
+    const info=lesson?put(box,'output','','projection'):document.createElement('small');
     info.id=id('projection');info.setAttribute('aria-live','polite');
     const history=[];
     let amount=clamp(initial??low), valid=true, lastOK=amount;
@@ -38,6 +38,7 @@ const wager = (() => {
       selected=null;
       field.value=String(next);
       update(next,true);
+      onAdjust?.();
     };
     const step=(d,remember=true)=>{
       if(valid&&clamp(amount+d)===amount)return;
@@ -125,9 +126,14 @@ const wager = (() => {
       commit.textContent=valid?(top&&allIn?'全下':label)+' '+number(n):label;
       commit.classList.toggle('atLimit',top);
       const extra=n-paid;
-      info.textContent=valid?'再放 '+number(extra)+' · 余 '+number(h.stacks[0]-extra):'填 '+low+' 至 '+high+' 的整数';
-      if(!lesson)$('caption').textContent=valid?(top?(allIn?'预选全下 ':'预选上限 '):current?'预选加到 ':'预选下注 ')+number(n):'请调整总额';
-      commit.title=valid?info.textContent:('可选总额 '+low+' 到 '+high);
+      const balance=number(h.stacks[0]-extra);
+      commit.title=valid?'再放 '+number(extra)+' · 余 '+balance:'可选总额 '+low+' 到 '+high;
+      if(lesson){
+        info.textContent=valid?commit.title:'填 '+low+' 至 '+high+' 的整数';
+      }else{
+        info.textContent=valid?(label==='下注'?'下注后余 '+balance:'加注后余 '+balance):low+' – '+high;
+        commit.append(info);
+      }
       const text=valid?String(n).padStart(4,'0'):'----';
       digits.forEach((digit,i)=>{
         digit.parentNode.classList.toggle('ghost',valid&&i<4-String(n).length);
@@ -146,6 +152,7 @@ const wager = (() => {
       selected=null;
       const raw=field.value.normalize('NFKC').trim();
       update(/^[0-9]+$/.test(raw)?Number(raw):NaN,false);
+      onAdjust?.();
     };
     field.onblur=()=>{
       if(valid){accept(amount);field.value=String(amount)}

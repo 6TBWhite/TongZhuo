@@ -37,15 +37,15 @@ def build(out):
             "\n\nPyInstaller " + installer.version + "\n\n" + copying.read_text("utf-8"), encoding="utf-8")
         version = work/"version.txt"
         version.write_text("""VSVersionInfo(
-  ffi=FixedFileInfo(filevers=(1,0,0,0), prodvers=(1,0,0,0), mask=63, flags=0,
+  ffi=FixedFileInfo(filevers=(1,1,0,0), prodvers=(1,1,0,0), mask=63, flags=0,
                     OS=0x40004, fileType=1, subtype=0, date=(0,0)),
   kids=[StringFileInfo([StringTable('080404B0',[
     StringStruct('ProductName', '同桌 · 双人德州练习'),
     StringStruct('FileDescription', '同桌 · 通用版'),
     StringStruct('OriginalFilename', '同桌·通用版.exe'),
     StringStruct('InternalName', 'TongZhuo'),
-    StringStruct('ProductVersion', '1.0.0'),
-    StringStruct('FileVersion', '1.0.0.0')])]),
+    StringStruct('ProductVersion', '1.1.0'),
+    StringStruct('FileVersion', '1.1.0.0')])]),
     VarFileInfo([VarStruct('Translation', [2052,1200])])])""",encoding="utf-8")
         subprocess.run([
             sys.executable, "-I", "-B", "-m", "PyInstaller", "--onefile", "--windowed",

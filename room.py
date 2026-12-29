@@ -2,8 +2,8 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from datetime import datetime
-from threading import Event, Lock, Thread
-from dataclasses import dataclass
+from threading import Condition, Event, Lock, Thread
+from dataclasses import dataclass, field
 from collections import deque
 import json, time, webbrowser, secrets, re, random, os, sys
 import poker, model_api, lesson
@@ -17,6 +17,10 @@ else:
     ARCHIVE = ROOT/"牌谱"
 THEMES = ("moon","tea","tide","fire")
 PREFERENCE = "桌面主题.txt"
+REACTION_PREF = "亮牌时接话.txt"
+ACTION_WAIT = 2.0  # seconds from receipt, not from reaching the front of the queue
+SIZING_GRACE = 1.4
+MAX_WAIT = 4.0
 FILES = {"/lesson.js":("text/javascript",ROOT/"web/lesson.js"),"/":("text/html",ROOT/"web/index.html"),"/room.js":("text/javascript",ROOT/"web/room.js"),
          "/style.css":("text/css",ROOT/"web/style.css"),"/themes.css":("text/css",ROOT/"web/themes.css")}
 for filename,mime in [("apricot.svg","image/svg+xml"),("salon.css","text/css"),("table.js","text/javascript"),("wager.js","text/javascript"),("evening.css","text/css"),("tea.svg","image/svg+xml")]:
@@ -49,10 +53,6 @@ class TableMood:
     def spoke(self):
         self.quiet_until=time.monotonic()+self.rng.uniform(8,18)
 
-    def wander(self):
-        # A choice of subject within an already allowed remark, not another request.
-        return self.rng.random()<.42
-
 @dataclass
 class Thought:
     generation: int
@@ -60,9 +60,27 @@ class Thought:
     payload: dict
     client: model_api.Client
     kind: str = "chat"   # chat, joined (message + play), key, or explicit move
-    window: Event | None = None
+    wait_until: float = 0
+    wait_limit: float = 0
+    lead: list[int] = field(default_factory=list)  # earlier bubbles in this turn of speech
+    received: float = field(default_factory=time.monotonic)
     cancelled: bool = False
     target: int | None = None  # index of the one player message owned by this request
+    spoken: bool = False
+    started: bool = False
+    ready: bool = False
+    choice: str | None = None      # Validated move, before the draft/animation waits.
+    # Chat index and unplayed move: model label, local pick with basis, or undecided.
+    interrupted: tuple[int,str | dict | None] | None = None
+    stop: Event = field(default_factory=Event)
+
+    def allow_action(self):
+        self.wait_until=self.received+ACTION_WAIT
+        self.wait_limit=self.received+MAX_WAIT
+
+    def cancel(self):
+        self.cancelled=True
+        self.stop.set()
 
 class Room:
     def __init__(self,folder=ARCHIVE):
@@ -72,6 +90,10 @@ class Room:
         except (OSError,UnicodeError):
             theme = ""
         self.theme = theme if theme in THEMES else THEMES[0]
+        try:
+            self.react=(folder/REACTION_PREF).read_text("utf8").strip()=="开"
+        except (OSError,UnicodeError):
+            self.react=False
         self.id = datetime.now().strftime("%Y%m%d-%H%M%S")+"-"+secrets.token_hex(2)
         self.path = folder/(self.id+".md")
         self.client = None
@@ -79,8 +101,21 @@ class Room:
         self.hand = None
         self.seq = 0
         self.lock = Lock()
+        self.draft_changed = Condition(self.lock)
+        self.draft_until = 0
+        self.draft_stamp = 0
         self.chat, self.past = [], []
+        self.clock_start=time.monotonic()
+        self.flow = deque(maxlen=160)
+        self.reads = deque(maxlen=8)  # Seat 1 only; never part of flow, state or the archive.
+        self.spots = {}
         self.replies = {}
+        self.earlier = {}
+        self.face_up = {}   # Hand number -> only the cards voluntarily turned up.
+        self.hero_up = {}   # Player's own choices, never inferred from something said.
+        self.show_log = {}  # Public events, separate from betting history and payout.
+        self.topic = ()     # Indices of one unfinished off-table exchange, in this chat only.
+        self.reveals = {}   # Chat index -> cards turned up with this particular reply.
         self.retry_target = None
         self.online = self.initiative = self.retry = self.key_used = False
         self.base_mode, self.base_online, self.base_auto = "mid", False, False
@@ -90,8 +125,12 @@ class Room:
         self.offer=False
         self.recent = []
         self.decision = None
+        self.quick = None  # Private local pick for this action only, never a public beat.
         self.lean, self.remaining = "even", 0
         self.pressure = self.moves = 0
+        self.tally = [0,0,0]
+        self.balance = deque([1000],maxlen=8)
+        self.low = 1000
         self.notice = ""
         self.jobs = deque()
         self.running = False
@@ -122,24 +161,107 @@ class Room:
     def busy(self):
         return self.decision is not None
 
+    def draft(self,on):
+        """Lease only. Never receive draft text. Called with the dealer lock."""
+        self.draft_until=time.monotonic()+5 if on else 0
+        if not on:
+            self.draft_changed.notify_all()
+
+    def wait_for_words(self,job):
+        # The condition releases the dealer lock. Re-check ownership under that
+        # same lock when committing; a new message may replace just the move.
+        while job is self.decision and not job.cancelled and job.generation==self.generation:
+            left=self.draft_until-time.monotonic()
+            if left<=0:
+                break
+            self.draft_changed.wait(left)
+
+    @staticmethod
+    def choice_label(h,reply):
+        """Copy only a legal action, never unsaid words, advice or a rationale."""
+        if h.turn!=1 or not isinstance(reply,dict):
+            return None
+        act,total=reply.get("action"),reply.get("total")
+        legal=h.legal()
+        if not isinstance(act,str) or act not in legal or type(total)!=int:
+            return None
+        if act=="raise":
+            lo,hi=legal[act]
+            if lo<=total<=hi:
+                return ("加到 " if h.bet[0] else "下注 ")+str(total)
+        elif total==0:
+            if act=="call":
+                return "跟注 "+str(legal["call"])
+            return "过牌" if act=="check" else "弃牌"
+        return None
+
+    def before_line(self):
+        """Snapshot at Send, while the dealer still owns the interrupted move."""
+        h,job=self.hand,self.decision
+        if h.turn!=1 or self.retry:
+            return None
+        if job and job.choice:
+            return len(self.chat),job.choice
+        if job:
+            # A quick follow-up doesn't turn the first intention into a new one.
+            return job.interrupted or ((len(self.chat),None) if job.started else None)
+        if self.quick and not self.spot():
+            return len(self.chat),self.quick
+        return None
+
+    def interrupt_move(self):
+        old=self.decision
+        if old:
+            self.decision=None
+            if old.target is None or old.spoken:
+                old.cancel()
+            else:
+                # The player is adding to an earlier question. Keep its answer, not an
+                # action based on what was said before we heard the new line.
+                old.kind="chat"
+                old.ready=False
+
     def stop_pending(self):
         # Old HTTP calls may still finish, but cannot place actions or use a new key.
         self.generation += 1
         self.running = False
+        for job in self.jobs:
+            job.cancel()
+        if self.jobs:
+            self.draft_changed.notify_all()
         self.jobs.clear()
-        self.decision = None
+        self.decision = self.quick = None
+        self.draft_until = self.draft_stamp = 0
         if self.aside:
-            self.aside.cancelled = True
+            self.aside.cancel()
             self.aside = None
         self.retry = self.offer = False
         self.retry_target = None
         self.failure = ""
 
+    def reset_context(self):
+        # No earlier messages, bookmarks or private reads go to a new provider.
+        self.chat_start,self.past_start=len(self.chat),len(self.past)
+        self.topic=()
+        self.flow.clear()
+        self.spots.clear()
+        self.reads.clear()
+        self.clock_start=time.monotonic()
+        # Rebuild only public betting events. No chat, draft or bookmark crosses this boundary.
+        if self.hand:
+            for event in self.hand.history:
+                self.mark(event)
+        self.lean,self.remaining="even",0
+        self.tally=[0,0,0]
+        self.balance=deque([self.hand.opening[0] if self.hand else 1000],maxlen=8)
+        self.low=self.balance[0]
+
     def connect(self,client):
         self.stop_pending()
+        if self.client is not None:
+            self.client.close()
         self.client = client
-        self.chat_start,self.past_start = len(self.chat),len(self.past)
-        self.lean,self.remaining = "even",0
+        self.reset_context()
         self.initiative = self.base_auto = self.banter = False
         self.online = self.base_online = client is not None
         if self.hand:
@@ -153,11 +275,13 @@ class Room:
             raise ValueError("请先配置模型接口。")
         if mode not in poker.MODES or type(online)!=bool or (mode=="ai" and not online):
             raise ValueError("请选择牌桌")
+        self.quick=None
+        self.draft_until=self.draft_stamp=0
         if fresh:
             if old and not old.result:
                 self.record("- 换桌，本手未完，不计输赢。")
             self.stop_pending()
-            self.chat_start = self.past_start = 0
+            self.chat_start=self.past_start=0
             self.failure = ""
             self.online = online
             self.initiative = mode!="ai" and online and initiative is True
@@ -166,9 +290,22 @@ class Room:
             self.banter = online and banter is True
             self.mood=TableMood()
             self.chat, self.past = [], []
+            self.flow.clear()
+            self.reads.clear()
+            self.spots.clear()
+            self.clock_start=time.monotonic()
             self.replies.clear()
+            self.earlier.clear()
+            self.face_up.clear()
+            self.hero_up.clear()
+            self.show_log.clear()
+            self.topic=()
+            self.reveals.clear()
             self.pressure = self.moves = 0
-            self.record("\n## 新桌 · "+poker.MODES[mode]+(" · 每步由模型出牌" if mode=="ai" else " · 关键牌调用模型" if self.initiative else " · 桌边聊天" if online else " · 离线"))
+            self.tally = [0,0,0]
+            self.balance = deque([1000],maxlen=8)
+            self.low=1000
+            self.record("\n## 新桌 · "+poker.MODES[mode]+(" · 全程模型出牌" if mode=="ai" else " · 关键牌调用模型" if self.initiative else " · 桌边聊天" if online else " · 离线"))
         self.retry = False
         self.retry_target = None
         self.key_used = self.banter_used = self.skip_spot = False
@@ -176,7 +313,7 @@ class Room:
         self.offer=False
         self.recent = []
         if self.aside:
-            self.aside.cancelled = True
+            self.aside.cancel()
         self.lean, self.remaining = "even", 0
         self.hand = h = poker.Hand([1000,1000] if fresh else old.stack,0 if fresh else 1-old.btn,
                                    mode,1 if not old else old.num+1)
@@ -185,17 +322,28 @@ class Room:
 
     def sync(self,start):
         h = self.hand
+        for event in h.history[start:]:
+            self.mark(event)
         self.record(*["- "+s for s in h.history[start:]])
         if h.result:
+            net=h.stack[0]-h.opening[0]
+            self.tally[0 if net>0 else 1 if net<0 else 2]+=1
+            self.balance.append(h.stack[0])
+            self.low=min(self.low,h.stack[0])
             self.past.append("第%d手："%h.num+"；".join(h.history))
             self.record("- 结余　玩家 %d / %s %d"%(h.stack[0],h.names[1],h.stack[1]))
 
-    def play(self,action,total,*,local=False):
+    def play(self,action,total,*,local=False,basis=None):
         h = self.hand
         actor,street,before,stack,pot = h.turn,poker.STREET[h.street],h.bet[h.turn],h.stack[h.turn],h.pot
+        due = max(h.bet)-before
         verb = ("raise" if max(h.bet) else "bet") if action=="raise" else action
         n = len(h.history)
         h.act(action,total)
+        self.quick=None
+        # act can also deal a new street or settle the hand. Anchor to the move itself.
+        if local and actor==1 and basis:
+            self.reads.append(dict(hand=h.num,street=street,pot=pot,due=due,move=h.history[n],basis=basis))
         paid = h.pot-pot
         self.recent = self.recent[-1:] + [dict(actor=actor,street=street,action=verb,
                                                 paid=paid,total=before+paid,allIn=paid==stack)]
@@ -211,41 +359,69 @@ class Room:
         if on and self.client is None:
             raise ValueError("请先配置模型接口。")
         if type(on)!=bool:
-            raise ValueError("请选择是否每步由模型出牌")
+            raise ValueError("请选择是否全程模型出牌")
         if on==(h.mode=="ai"):
             return
+        self.quick=None
         self.offer=False
         if on:
             self.base_mode,self.base_online,self.base_auto = h.mode,self.online,self.initiative
             h.mode,self.online,self.initiative = "ai",True,False
             if self.aside:
-                self.aside.cancelled=True
+                self.aside.cancel()
         else:
-            if self.decision:
-                self.decision.cancelled=True
-                self.decision=None
+            if not self.base_online:
+                # Going back to an offline seat must also retire any queued chat.
+                self.stop_pending()
+                self.reset_context()
+                self.banter=False
+            elif self.decision:
+                self.interrupt_move()
+                self.draft_changed.notify_all()
             h.mode,self.online,self.initiative = self.base_mode,self.base_online,self.base_auto
             # Do not spend a key decision on the same turn the player just stopped.
             self.skip_spot = h.turn==1
         self.retry=False
-        self.record("- 对手每步由模型出牌" if on else "- 恢复"+poker.MODES[h.mode]+"档")
+        self.record("- 对手全程模型出牌" if on else "- 恢复"+poker.MODES[h.mode]+"档")
 
-    def say(self,who,line,number=None,target=None):
+    def mark(self,text,index=None):
+        elapsed=round(time.monotonic()-self.clock_start,1)
+        self.flow.append((self.hand.num,elapsed,index,text))
+        return elapsed
+
+    def say(self,who,line,number=None,target=None,shown=None):
         line = "\n".join(" ".join(part.split()) for part in line.splitlines() if part.strip())[:240]
-        if line:
+        if line or shown:
             if who=="对手":
                 self.mood.spoke()
             self.offer=False
             idx=len(self.chat)
-            self.chat.append([number or self.hand.num,who,line])
+            num=number or self.hand.num
+            self.chat.append([num,who,line])
             late=number is not None and self.hand.num!=number
             if target is not None:
                 self.replies[idx]=(target,late)
+            speaker=who
             if late:
                 who += f"（回第 {number} 手）"
-            # One physical quote per message in the Markdown log, even for multiline chat.
-            flat=" ".join(line.splitlines())
-            self.record("> "+who+"："+flat.replace("<","&lt;").replace(">","&gt;").replace("[","&#91;")+"\n")
+            if line:
+                at=self.mark(who+"："+line,idx)
+                # One physical quote per message, even for multiline chat.
+                flat=" ".join(line.splitlines())
+                self.record("> "+who+"："+flat.replace("<","&lt;").replace(">","&gt;").replace("[","&#91;")+"\n")
+            if shown:
+                self.reveals[idx]=shown
+                event=speaker+"亮牌 "+poker.pretty(shown)
+                self.show_log.setdefault(num,[]).append(event)
+                event=f"第 {num} 手 · "+event
+                at=self.mark(event,None if line else idx)
+                self.record("- "+event)
+            if who=="玩家":
+                h=self.hand
+                self.spots[idx]=dict(hand=h.num,street="结算后" if h.result else poker.STREET[h.street],
+                    t=at,after=h.history[-1],pot=h.pot,bets=list(h.bet),turn=h.turn,step=len(h.history))
+                if shown:
+                    self.spots[idx]["shown"]=shown
             return idx
 
     @staticmethod
@@ -265,12 +441,28 @@ class Room:
     def payload(self,task):
         h = self.hand
         v = h.view(1)
+        # Settled chips only: blinds and live bets aren't losses. Keep the whole
+        # table in view even when only the last three hands fit in the timeline.
+        v["session"]=dict(玩家赢=self.tally[0],对手赢=self.tally[1],平手=self.tally[2],
+                          玩家起始=1000,玩家累计净变化=self.balance[-1]-1000,玩家最低结余=self.low,
+                          玩家最近结余=list(self.balance))
         if task!="出牌":
             v["legal"] = {}
         if h.show:
             v["comparison"]=self.comparison(h)
+        if h.result:
+            v["settlement"]=dict(by="摊牌" if h.show else "弃牌",opponentNet=h.stack[1]-h.opening[1],
+                                 faceUp=list(h.holes[1] if h.show else self.face_up.get(h.num,(None,None))))
+            if not h.show and h.num in self.hero_up:
+                v["holes"][0]=self.hero_up[h.num][:]
+        if (self.topic and self.topic[0]>=len(self.chat)-18
+                and 0<=h.num-self.chat[self.topic[0]][0]<=8):
+            v["sideTalk"]=[self.chat[j] for j in self.topic]
         previous=self.past[self.past_start:-1 if h.result else None]
-        return dict(v,task=task,level=poker.MODES[h.mode],chat=self.context(),previous=previous[-2:],
+        return dict(v,task=task,level=poker.MODES[h.mode],chat=self.context(),previous=previous[-3:],
+                    flow=[e for e in self.flow if e[0]>=h.num-3 and (e[2] is None or e[2]>=len(self.chat)-18)],
+                    privateReads=[r.copy() for r in self.reads if r["hand"]>=h.num-3],
+                    chatStart=max(self.chat_start,len(self.chat)-18),
                     lean=self.lean if self.remaining else "even")
 
     def context(self):
@@ -279,11 +471,24 @@ class Room:
     def suggestion(self):
         view = self.hand.view(1)
         view["lean"] = self.lean if self.remaining else "even"
-        return poker.bot(view,(self.pressure+2)/(self.moves+6))
+        move = poker.bot(view,(self.pressure+2)/(self.moves+6))
+        action,total = move
+        result = dict(action=action,total=total)
+        if basis := getattr(move,"basis",None):
+            result["basis"] = basis
+        return result
+
+    def ready_quick(self):
+        """Choose once before the browser's pause, after any pending reply or change of lean."""
+        h=self.hand
+        if (self.online and h and h.turn==1 and not h.result and h.mode!="ai"
+                and not self.quick and not self.busy and not self.retry
+                and not self.waiting_reply() and not self.spot()):
+            self.quick=self.suggestion()
 
     def fast_play(self,suggestion=None):
-        act,total = self.suggestion() if not suggestion else (suggestion["action"],suggestion["total"])
-        self.play(act,total,local=True)
+        choice = suggestion or self.quick or self.suggestion()
+        self.play(choice["action"],choice["total"],local=True,basis=choice.get("basis"))
         if self.remaining:
             self.remaining -= 1
 
@@ -301,24 +506,24 @@ class Room:
             # If a chat reply is still being written, the decision may use the table
             # talk as a read, but it must not produce a second answer to that line.
             free_to_talk=not self.aside and not any(j.target is not None and not j.cancelled for j in self.jobs)
-            job.payload.update(automatic=True,banter=bool(self.banter and free_to_talk and self.mood.open(self.recent)))
-            if job.payload["banter"] and not spot and self.mood.wander():
-                job.payload["wander"]=True
+            vocal=self.banter and free_to_talk and self.mood.open(self.recent)
+            job.payload.update(automatic=True,banter=bool(vocal))
         if self.hand.mode!="ai":
-            act,total = self.suggestion()
-            job.payload["suggestion"] = dict(action=act,total=total)
+            # Keep the original local fallback even through several interruptions.
+            # A model's newer choice can supersede it in beforeMessage, not in fast_play.
+            job.payload["suggestion"] = self.quick or self.suggestion()
         if spot:
             self.key_used = True
             job.payload["spot"] = spot
         self.decision = job
 
-    def enqueue(self,kind,spot="",automatic=False,target=None):
+    def enqueue(self,kind,spot="",automatic=False,target=None,interrupted=None):
         h = self.hand
-        job = Thought(self.generation,h,{},self.client,target=target)
+        job = Thought(self.generation,h,{},self.client,target=target,interrupted=interrupted)
         if kind=="chat":
             job.payload = self.payload("聊天")
-            if h.turn==0 and not self.jobs:
-                job.window = Event()
+            if h.turn==0:
+                job.allow_action()
         else:
             self.reserve(job,kind,spot,automatic)
         self.jobs.append(job)
@@ -327,23 +532,97 @@ class Room:
             self.running=True
             Thread(target=self.respond,args=(self.generation,),daemon=True).start()
 
+    def joinable(self):
+        """Do not sweep up an unrelated line, a changed board or a decision in flight."""
+        if not self.jobs:
+            return None
+        last=self.jobs[-1]
+        if (last.hand is not self.hand or last.cancelled or last.target is None
+                or last.target!=len(self.chat)-1 or len(last.lead)>=3
+                or self.spots[last.target]["step"]!=len(self.hand.history)):
+            return None
+        age=time.monotonic()-last.received
+        if not last.started and age<=MAX_WAIT and last.target not in self.reveals:
+            return last
+        # After settlement there is no deliberate delay. If a second bubble
+        # completes the first while its answer is still in flight, retire
+        # just that unfinished answer. Never cancel a play or visible reply.
+        if (self.hand.result and last.kind=="chat" and age<=ACTION_WAIT
+                and last.target not in self.reveals and not last.spoken):
+            return last
+        return None
+
     def address(self,job):
-        """Bind a reply after the play-join window, without changing its seat snapshot."""
+        """Keep the original speech anchor but catch up before sending a queued turn."""
         packet=job.payload
         i=job.target
+        h=job.hand
+        if h is self.hand:
+            # A later reveal cannot retroactively inform an earlier guess.
+            if job.kind=="chat" and not packet.get("result"):
+                job.payload=packet=self.payload("聊天")
+            elif job is self.decision:
+                # An earlier answer may have arrived after reserve(). In that
+                # case the next decision has to hear what we actually promised.
+                old_chat=packet["chat"]
+                old_lean=packet["lean"]
+                packet.pop("sideTalk",None)
+                packet.update(self.payload("出牌"))
+                if old_chat!=packet["chat"]:
+                    packet["banter"]=False
+                if old_lean!=packet["lean"] and "suggestion" in packet and not self.quick:
+                    packet["suggestion"]=self.suggestion()
+        else:
+            packet["movedOnTo"]=self.hand.num
         if i is None:
             if packet.get("automatic") and (not self.banter or self.context()!=packet["chat"]):
                 packet["banter"]=False
             return
         n,_,text=self.chat[i]
-        # Rapid consecutive sends can arrive before the first reply. Include earlier
-        # answers now delivered, never a newer question that belongs to the next job.
-        history=self.chat[max(self.chat_start,i-17):i]
-        history.extend(self.chat[j] for j in range(i+1,len(self.chat))
-                       if j in self.replies and self.replies[j][0]<i)
-        packet["chat"]=history[-17:]+[self.chat[i]]
-        packet["replyTo"]=dict(hand=n,text=text)
-        if job.hand is not self.hand or len(job.hand.history)!=len(packet["history"]):
+        # The group owns one reply, but every bubble keeps its own seat and time.
+        first=job.lead[0] if job.lead else i
+        prior=list(range(max(self.chat_start,first-17),first))
+        prior.extend(j for j in range(i+1,len(self.chat)) if j in self.replies and self.replies[j][0]<i)
+        packet["chatIds"]=prior[-17:]+[i]
+        packet["chat"]=[self.chat[j] for j in packet["chatIds"]]
+        packet["replyTo"]=dict(self.spots[i],text=text)
+        packet["replyTo"].pop("step")
+        # The previous bubble can be from the hand that *just* finished.
+        # Blinds on the new hand shouldn't make a more distant hand look closer.
+        if first>self.chat_start and 0<=n-self.chat[first-1][0]<=1:
+            num,who,line=self.chat[first-1]
+            near=dict(hand=num,who=who)
+            if line:
+                near["said"]=line
+            if first-1 in self.reveals:
+                near["shown"]=self.reveals[first-1][:]
+            packet["replyTo"]["justBefore"]=near
+        since=h.history[self.spots[i]["step"]:]
+        if since:
+            packet["afterWords"]=since[-5:]
+        if job.lead:
+            packet["leadIn"]=[dict(self.spots[j],text=self.chat[j][2]) for j in job.lead]
+            for part in packet["leadIn"]:
+                part.pop("step")
+        if job is self.decision and job.interrupted:
+            k,choice=job.interrupted
+            spot=self.spots[k]
+            if spot["hand"]==h.num and spot["step"]==len(h.history):
+                local=isinstance(choice,dict)
+                label=self.choice_label(h,choice) if local else choice
+                packet["beforeMessage"]=dict(hand=h.num,street=spot["street"],t=spot["t"],
+                                             move=label,executed=False)
+                if local and label and choice.get("basis"):
+                    packet["beforeMessage"]["basis"]=choice["basis"]
+        if "settlement" in packet and n in self.face_up:
+            # An earlier reply to this same finished hand may have just arrived.
+            packet["settlement"]["faceUp"]=self.face_up[n][:]
+        # A joined play may have captured other queued messages too. Preserve the
+        # position of this one, but never answer a later line ahead of its turn.
+        packet["flow"]=[(hand,sec,k,"【玩家说这句时】" if k==i else "【连发】" if k in job.lead else line)
+                        for hand,sec,k,line in packet["flow"]
+                        if k is None or k in packet["chatIds"] or k in job.lead]
+        if job.hand is not self.hand or len(job.hand.history)!=self.spots[i]["step"]:
             packet["later"]=True
 
     def can_speak(self):
@@ -351,12 +630,46 @@ class Room:
         return bool(self.offer and h and h.mode!="ai" and self.online and self.banter and not self.banter_used
                     and not self.aside and not self.jobs and h.turn==0)
 
-    def table_line(self,h,s,target=None):
+    @staticmethod
+    def expose(h,seat,choice,registry):
+        # Accept positions, never cards from a client. No change to bets, turn,
+        # history or best-five comparison. A card is made public at most once.
+        slots=model_api.TURN_UP.get(choice) if isinstance(choice,str) else None
+        if not slots or not h.result or h.show:
+            return []
+        visible=registry.setdefault(h.num,[None,None])
+        new=[]
+        for i in slots:
+            if not visible[i]:
+                visible[i]=h.holes[seat][i]
+                new.append(visible[i])
+        return new
+
+    def show_player(self,body):
+        h=self.hand
+        if body.get("hand")!=h.num or not h.result or h.show:
+            raise ValueError("只在本手弃牌结算后才能选牌。")
+        react=body.get("react") is True
+        if react and not self.react:
+            raise ValueError("亮牌时接话已关闭。")
+        if react and (not self.online or len(self.jobs)>=4):
+            raise ValueError("暂时不能接话，可以只亮牌。")
+        new=self.expose(h,0,body.get("cards"),self.hero_up)
+        if not new:
+            raise ValueError("请选择还没亮出的牌。")
+        target=self.say("玩家","",shown=new)
+        if react:
+            self.enqueue("chat",target=target)
+
+    def table_line(self,h,line,target=None,shown=None):
+        # Only deliberate flips or showdown can turn up an actual card.
         if not h.show:
-            for c in h.holes[1]:
-                if re.search(re.escape(c)+r"(?![a-z])",s,re.I) or poker.pretty([c]) in s:
-                    s="这手先不告诉你。"
-        self.say("对手",s,h.num,target)
+            for card in h.holes[1]:
+                if card not in self.face_up.get(h.num,()) and (
+                    re.search(re.escape(card)+r"(?![a-z])",line,re.I) or poker.pretty([card]) in line):
+                    line="这手先不告诉你。"
+                    break
+        return self.say("对手",line,h.num,target,shown)
 
     def speak(self,job):
         # At most one side conversation, never queued ahead of a real decision.
@@ -373,14 +686,36 @@ class Room:
                 if line is None:
                     self.banter=False
                     self.failure="主动搭话没接通，已关掉搭话。牌局照常。"
-                elif line and self.context()==job.payload["chat"]:
+                elif (line and time.monotonic()>=self.draft_until and self.context()==job.payload["chat"]
+                      and self.hand.history==job.payload["history"]):
                     self.table_line(self.hand,line)
+                    if job.payload.get("sideTalk"):
+                        self.topic=()
             self.revision+=1
+
+    def waiting_reply(self):
+        # A reply on this hand may still influence the next decision, even if
+        # a click dealt a new street. The player can still choose to go first.
+        h=self.hand
+        return bool(h and h.turn==1 and not self.busy and
+                    any(j.hand is h and not j.cancelled and j.target is not None and not j.spoken for j in self.jobs))
+
+    def beat(self):
+        """Public timing only. No cards or proposed action in these hints."""
+        if self.decision and self.decision.ready:
+            return "ready"
+        for job in self.jobs:
+            if not job.cancelled and job.target is not None and not job.spoken:
+                return "reply" if job.started else "heard"
+        if self.busy:
+            return "thinking"
+        return ""
 
     def state(self):
         game=self.hand.view(0) if self.hand else None
         if game:
             game["recent"]=self.recent[:]
+            game["invested"]=self.hand.invested[:]
         if game and self.hand.board and not self.hand.result:
             game["made"]=poker.NAMES[poker.score(self.hand.holes[0]+self.hand.board)[0]]
         if game and self.hand.result:
@@ -388,29 +723,54 @@ class Room:
             if self.hand.show:
                 game["best"]=[lesson.best(h+self.hand.board) for h in self.hand.holes]
                 game["comparison"]=self.comparison(self.hand).replace("玩家 ","你 ")
+            elif self.hand.num in self.face_up:
+                game["holes"][1]=self.face_up[self.hand.num][:]
         start=max(0,len(self.chat)-70)
         refs={}
         for i in range(start,len(self.chat)):
             if i in self.replies:
                 target,late=self.replies[i]
-                if late or i!=target+1:
-                    refs[i-start]=dict(late=late,quote=self.chat[target][2])
-        return dict(game=game,online=self.online,
+                if late or i!=target+1 or i in self.earlier:
+                    quote=self.chat[target][2] or "亮牌 "+poker.pretty(self.reveals[target])
+                    refs[i-start]=dict(late=late,quote=quote)
+                    if i in self.earlier:
+                        refs[i-start]["street"]=self.earlier[i]
+        return dict(game=game,online=self.online,react=self.react,
+                    shown=self.hero_up.get(self.hand.num,[])[:] if game else [],
+                    showLog={n:events[:] for n,events in self.show_log.items() if game and n>self.hand.num-31},
                     baseMode=self.base_mode,baseOnline=self.base_online if self.hand and self.hand.mode=="ai" else self.online,
                     baseAuto=self.base_auto if self.hand and self.hand.mode=="ai" else self.initiative,
                     banter=self.banter,banterUsed=self.banter_used,canSpeak=self.can_speak(),
                     speaking=bool(self.aside and not self.aside.cancelled),
+                    waitingReply=self.waiting_reply(),beat=self.beat(),spoken=bool(self.decision and self.decision.spoken),
                     endpoint=self.client.endpoint if self.client else "",model=self.client.model if self.client else "",
                     initiative=self.initiative,keyUsed=self.key_used,keyPending=bool(self.spot()),
                     deciding=self.decision.kind if self.decision else "",
                     automatic=bool(self.decision and self.decision.payload.get("automatic")),
-                    chat=self.chat[-70:],refs=refs,past=self.past[-30:],seq=self.seq,busy=self.busy,retry=self.retry,
-                    jobs=sum(not job.cancelled for job in self.jobs),revision=self.revision,failure=self.failure,
+                    chat=self.chat[-70:],refs=refs,reveals={i-start:self.reveals[i] for i in range(start,len(self.chat)) if i in self.reveals},
+                    past=self.past[-30:],seq=self.seq,busy=self.busy,retry=self.retry,
+                    jobs=sum(not job.cancelled and not job.spoken for job in self.jobs),revision=self.revision,failure=self.failure,
                     notice=self.notice,record=self.path.name if self.hand else "")
 
     def command(self,body):
         with self.lock:
-            if self.busy and body.get("cmd") not in ("reply","fast","initiative","personal","banter","disconnect","configure","online"):
+            if body.get("cmd")=="sizing":
+                # A local pulse only: no amount, no mutation of the table sequence.
+                if (self.hand and self.hand.turn==0 and body.get("hand")==self.hand.num
+                        and body.get("seq")==self.seq and self.jobs):
+                    last=self.jobs[-1]
+                    now=time.monotonic()
+                    if last.hand is self.hand and not last.started and last.wait_until>now:
+                        last.wait_until=min(last.wait_limit,max(last.wait_until,now+SIZING_GRACE))
+                return {}
+            if body.get("cmd")=="draft":
+                stamp=body.get("stamp")
+                if (self.hand and self.online and self.hand.num==body.get("hand") and self.seq==body.get("seq")
+                        and type(stamp)==int and stamp>self.draft_stamp):
+                    self.draft_stamp=stamp
+                    self.draft(body.get("writing") is True)
+                return {}
+            if self.busy and body.get("cmd") not in ("reply","fast","initiative","personal","banter","react","disconnect","configure","online"):
                 raise ValueError("正在决定这一手，请稍候。")
             if body.get("seq")!=self.seq:
                 raise ValueError("桌面已变化，请刷新后再试。")
@@ -433,21 +793,29 @@ class Room:
                 self.stop_pending()
                 self.online=self.base_online=on
                 self.initiative=self.banter=False
-                self.lean,self.remaining="even",0
-                self.chat_start,self.past_start=len(self.chat),len(self.past)
+                self.reset_context()
+            elif cmd=="show":
+                self.show_player(body)
             elif cmd=="initiative" and self.online and h.mode!="ai":
                 self.initiative = body.get("on") is True
             elif cmd=="personal":
                 self.personal(body.get("on"))
+            elif cmd=="react" and type(body.get("on")) is bool:
+                try:
+                    self.folder.mkdir(exist_ok=True,parents=True)
+                    (self.folder/REACTION_PREF).write_text("开" if body["on"] else "关","utf8")
+                except OSError:
+                    raise ValueError("没能保存亮牌设置，请检查牌谱目录。")
+                self.react=body["on"]
             elif cmd=="banter" and self.online:
                 self.banter = body.get("on") is True
                 self.offer=False
                 if not self.banter and self.aside:
-                    self.aside.cancelled=True
+                    self.aside.cancel()
             elif cmd=="speak":
-                if self.can_speak():
+                if self.can_speak() and time.monotonic()>=self.draft_until:
                     self.banter_used=True
-                    payload=dict(self.payload("聊天"),spontaneous=True,wander=self.mood.wander())
+                    payload=dict(self.payload("聊天"),spontaneous=True)
                     self.aside=Thought(self.generation,h,payload,self.client)
                     self.revision+=1
                     Thread(target=self.speak,args=(self.aside,),daemon=True).start()
@@ -455,7 +823,8 @@ class Room:
                 return self.state()
             elif cmd=="fast" and self.busy and h.mode!="ai" and h.turn==1:
                 job = self.decision
-                job.cancelled = True
+                job.cancel()
+                self.draft(False)
                 self.decision = None
                 self.fast_play(job.payload["suggestion"])
             elif cmd=="next" and h.result and min(h.stack)>0:
@@ -464,15 +833,20 @@ class Room:
                 self.play(body["action"],body.get("total",0))
                 self.moves += 1
                 self.pressure += body["action"]=="raise"
-                # A sentence followed immediately by a play travels with the new board.
-                # If already sent, never mutate that snapshot or ask again for the chat.
-                if self.jobs and self.jobs[0].hand is h and self.jobs[0].window:
-                    job = self.jobs[0]
-                    if h.turn==1 and self.online and not self.busy:
-                        self.reserve(job,"move" if h.mode=="ai" else "joined")
-                    job.window.set()
-                    job.window = None
+                # The last unsent group owns the play. Earlier answers come first.
+                pending=[j for j in self.jobs if j.hand is h and j.target is not None
+                         and not j.started and not j.cancelled]
+                if pending and h.turn==1 and self.online and not self.busy:
+                    self.reserve(pending[-1],"move" if h.mode=="ai" else "joined")
+                for j in pending:
+                    j.wait_until=0
+                if pending:
+                    self.draft_changed.notify_all()
             elif cmd=="bot" and h.turn==1 and h.mode!="ai":
+                if body.get("early"):
+                    self.draft(False)
+                elif (self.online and time.monotonic()<self.draft_until) or (self.waiting_reply() and not self.spot()):
+                    return self.state()
                 if self.retry and not body.get("resume"):
                     raise ValueError("对手还没出牌，请选择重试或继续托管。")
                 spot = self.spot()
@@ -482,6 +856,10 @@ class Room:
                 else:
                     self.fast_play()
             elif cmd=="personal_move" and h.mode=="ai" and h.turn==1 and not self.retry:
+                if body.get("early"):
+                    self.draft(False)
+                elif time.monotonic()<self.draft_until:
+                    return self.state()
                 if len(self.jobs)>=4:
                     raise ValueError("还有消息在等回复。")
                 self.enqueue("move",automatic=True)
@@ -492,21 +870,43 @@ class Room:
                 line = body.get("line","").strip()[:240]
                 if not line and (not move or (h.mode!="ai" and not self.retry)):
                     raise ValueError("想说点什么？")
-                if len(self.jobs)>=4:
+                group=self.joinable() if line and not move else None
+                if len(self.jobs)>=4 and not (group and not group.started):
                     raise ValueError("还有四条在等回复，稍后再发吧。")
+                interrupted=self.before_line() if line else None
+                self.draft(False)
+                if line:
+                    if not group:
+                        self.interrupt_move()
+                    if self.aside:
+                        self.aside.cancel()
                 target=self.say("玩家",line)
                 if move and not line and self.retry:
                     target=self.retry_target
-                joined = not self.busy and not self.retry and h.turn==1
-                self.enqueue("move" if move or (joined and h.mode=="ai") else "joined" if joined else "chat",
-                             automatic=move and target is None,target=target)
+                if group and not group.started:
+                    group.lead.append(group.target)
+                    group.target=target
+                    group.received=time.monotonic()
+                    if h.turn==0:
+                        group.allow_action()
+                    elif h.result:
+                        group.payload=self.payload("聊天")
+                else:
+                    if group:
+                        group.cancel()
+                    joined = not self.busy and not self.retry and h.turn==1
+                    self.enqueue("move" if move or (joined and h.mode=="ai") else "joined" if joined else "chat",
+                                 automatic=move and target is None,target=target,interrupted=interrupted)
+                    if group:
+                        self.jobs[-1].lead=group.lead+[group.target]
             else:
                 raise ValueError("这一手已变化，请刷新")
+            self.ready_quick()
             self.seq += 1
             return self.state()
 
     def respond(self,generation):
-        # A single worker. No sleeping, inference or process launch under the lock.
+        # A single worker. Network calls and animation delays stay outside the lock.
         while True:
             with self.lock:
                 if generation!=self.generation:
@@ -515,25 +915,85 @@ class Room:
                     self.running=False
                     return
                 job=self.jobs[0]
-                window=job.window
-            if window:
-                window.wait(.9)
-            with self.lock:
+                while not job.cancelled:
+                    left=job.wait_until-time.monotonic()
+                    if left<=0:
+                        break
+                    self.draft_changed.wait(left)
                 if job.generation!=self.generation:
                     continue
-                job.window=None
                 h=job.hand
                 if job.cancelled:
                     self.jobs.popleft()
                     self.revision+=1
                     continue
+                job.started=True
+                self.revision+=1
                 self.address(job)
             try:
+                if job.cancelled:
+                    raise RuntimeError
                 reply=job.client.decide(job.payload)
                 problem=""
             except Exception as exc:
                 problem=str(exc) if isinstance(exc,model_api.ModelError) else "没有收到回复，请检查模型接口。"
+            # Publish the words in a separate revision. The dealer never sleeps
+            # under its lock; switching modes or skipping can still cancel a move.
+            delay=0
             with self.lock:
+                # Record before yielding the lock. A finished decision can sit
+                # here for a long time without being shown or played.
+                if not problem and job is self.decision and h is self.hand and not job.cancelled:
+                    job.choice=self.choice_label(h,reply)
+                    if job.choice is None:
+                        problem="出牌不合法，荷官没有执行。"
+                if job.target is None:
+                    self.wait_for_words(job)
+                if job.generation!=self.generation:
+                    continue
+                if not job.cancelled and not problem:
+                    try:
+                        act,amount=reply["action"],reply["total"]
+                        may_speak=job.target is not None or (
+                            self.banter and job.payload.get("banter") and self.context()==job.payload["chat"])
+                        reaction=job.target in self.reveals
+                        shown=None
+                        if may_speak and act=="talk" and model_api.can_reveal(job.payload):
+                            shown=self.expose(h,1,reply.get("reveal"),self.face_up)
+                        if may_speak and (reply["say"].strip() or shown):
+                            idx=self.table_line(h,reply["say"],job.target,shown)
+                            # Save actual delivered lines, not a model-written memory.
+                            if job.target is not None and not reaction:
+                                if reply.get("topic")=="pin" and reply["say"].strip():
+                                    self.topic=(*job.lead,job.target,idx)
+                                elif reply.get("topic")=="close":
+                                    self.topic=()
+                            elif job.target is None and job.payload.get("sideTalk"):
+                                self.topic=()
+                            if (job.target is not None and h is self.hand and job.payload["task"]=="聊天"
+                                    and len(h.history)!=len(job.payload["history"])):
+                                self.earlier[idx]=job.payload["street"]
+                            job.spoken=True
+                            if job is self.decision:
+                                self.revision+=1
+                                delay=min(1.85,.68+len(reply["say"])*.032+random.uniform(0,.24))
+                        elif job.target is not None and not reaction:
+                            self.failure=f"第 {h.num} 手 · 这句没收到回复。"
+                    except Exception as exc:
+                        problem=str(exc) if isinstance(exc,ValueError) else "回复无效。"
+            if delay:
+                job.stop.wait(delay)
+            # Expose the beat *before* the chips leave the seat. A new line can
+            # still replace the move here, even if the original words are visible.
+            with self.lock:
+                preparing=not problem and job is self.decision and not job.cancelled and job.generation==self.generation
+                if preparing:
+                    job.ready=True
+                    self.revision+=1
+            if preparing:
+                job.stop.wait(.46)
+            with self.lock:
+                self.wait_for_words(job)
                 if job.generation!=self.generation:
                     continue
                 move=job is self.decision
@@ -542,19 +1002,6 @@ class Room:
                         continue
                     if problem:
                         raise ValueError(problem)
-                    act,amount=reply["action"],reply["total"]
-                    if move:
-                        legal=h.legal()
-                        if (h is not self.hand or h.turn!=1 or act not in legal or
-                            (act=="raise" and (type(amount)!=int or not legal[act][0]<=amount<=legal[act][1]))):
-                            raise ValueError("出牌不合法，荷官没有执行。")
-                    if job.target is not None:
-                        if reply["say"].strip():
-                            self.table_line(h,reply["say"],job.target)
-                        else:
-                            self.failure=f"第 {h.num} 手 · 这句没收到回复。"
-                    elif self.banter and job.payload.get("banter") and self.context()==job.payload["chat"]:
-                        self.table_line(h,reply["say"])
                     if move:
                         self.retry=False
                         self.retry_target=None
@@ -580,6 +1027,7 @@ class Room:
                     if move:
                         self.decision=None
                         self.seq+=1
+                    self.ready_quick()
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):

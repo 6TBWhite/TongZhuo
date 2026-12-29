@@ -338,3 +338,7 @@ dialog::backdrop{background:#0b0b1ecd}
  .brand{font-size:21px}
 }
 @media(prefers-reduced-motion:reduce){.wager *{transition:none!important}}
+
+.bubble .turnedUp{display:flex;align-items:center;gap:6px;margin-top:7px;color:#826244;font-size:12px}
+.turnedUp b{border:1px solid #bea77e99;background:#fffdf4;border-radius:4px;padding:3px 5px;color:#253442;font:700 15px/1 Georgia,serif}
+.turnedUp b.red{color:#b9342f}
