@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from zipfile import ZipFile, ZIP_DEFLATED
 
 SOURCE = Path(__file__).resolve().parent
 TITLE = "同桌·通用版"
@@ -15,8 +16,9 @@ def build(out):
         raise SystemExit("请使用 Windows 64 位 Python 构建。")
     out = out.resolve()
     exe = out / (TITLE + ".exe")
-    if exe.exists():
-        raise SystemExit(f"目标已存在，请先另存旧版或指定新的输出目录：{exe}")
+    bundle=out/(TITLE+".zip")
+    if exe.exists() or bundle.exists():
+        raise SystemExit(f"EXE 或 ZIP 已存在，请先另存旧版或指定新的输出目录：{out}")
     sys.path.insert(0, str(SOURCE))
     from room import FILES
 
@@ -37,15 +39,15 @@ def build(out):
             "\n\nPyInstaller " + installer.version + "\n\n" + copying.read_text("utf-8"), encoding="utf-8")
         version = work/"version.txt"
         version.write_text("""VSVersionInfo(
-  ffi=FixedFileInfo(filevers=(1,1,0,0), prodvers=(1,1,0,0), mask=63, flags=0,
+  ffi=FixedFileInfo(filevers=(1,2,0,0), prodvers=(1,2,0,0), mask=63, flags=0,
                     OS=0x40004, fileType=1, subtype=0, date=(0,0)),
   kids=[StringFileInfo([StringTable('080404B0',[
     StringStruct('ProductName', '同桌 · 双人德州练习'),
     StringStruct('FileDescription', '同桌 · 通用版'),
     StringStruct('OriginalFilename', '同桌·通用版.exe'),
     StringStruct('InternalName', 'TongZhuo'),
-    StringStruct('ProductVersion', '1.1.0'),
-    StringStruct('FileVersion', '1.1.0.0')])]),
+    StringStruct('ProductVersion', '1.2.0'),
+    StringStruct('FileVersion', '1.2.0.0')])]),
     VarFileInfo([VarStruct('Translation', [2052,1200])])])""",encoding="utf-8")
         subprocess.run([
             sys.executable, "-I", "-B", "-m", "PyInstaller", "--onefile", "--windowed",
@@ -54,7 +56,15 @@ def build(out):
             "--specpath", str(work), "--log-level", "WARN", "--exclude-module", "tkinter",
             *assets, "--add-data", str(notice) + os.pathsep + ".", str(SOURCE/"同桌.pyw")
         ], cwd=work, env={**os.environ, "PYINSTALLER_CONFIG_DIR":tmp}, check=True)
-    print(exe, exe.stat().st_size)
+    # Runnable source only. Never walk a working directory for release files.
+    runtime=("同桌.pyw","room.py","model_api.py","poker.py","lesson.py",
+             "lookback.py","tablefeel.py","company.py","先读我.md","CHANGELOG.md")
+    paths=[SOURCE/name for name in runtime]+[path for _,path in FILES.values()]
+    with ZipFile(bundle,"x",compression=ZIP_DEFLATED) as archive:
+        for path in paths:
+            archive.writestr("同桌/"+path.relative_to(SOURCE).as_posix(),path.read_bytes())
+    for path in (exe,bundle):
+        print(path.name,path.stat().st_size)
 
 
 if __name__ == "__main__":

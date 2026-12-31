@@ -37,6 +37,7 @@ class MockAPI(BaseHTTPRequestHandler):
         if packet["task"]=="出牌":
             action="fold" if "fold" in packet["legal"] else "check"
         reply=dict(action=action,total=0,say=say,lean="even",topic="pin",reveal="second")
+        reply.update(getattr(server,"extra",{}))
         raw=json.dumps({"choices":[{"message":{"content":json.dumps(reply)}}]}).encode()
         self.send_response(200)
         self.send_header("Content-Type","application/json")

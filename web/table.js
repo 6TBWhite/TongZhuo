@@ -284,5 +284,5 @@ const salon=(()=>{
     }
     return ()=>animate(h,prev,rows,board,winner,deal);
   }
-  return {paint};
+  return {paint,cardRow};
 })();

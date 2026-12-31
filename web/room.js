@@ -7,12 +7,13 @@ const hybrid=()=>state.online&&state.game.mode!=='ai';
 const typing=()=>composing||!!$('line').value.trim();
 let released=false,lastDraft='',stamp=0;
 const writing=()=>!released&&(paused||typing());
-const holding=()=>state?.online&&state.game?.turn===1&&writing()&&!state.retry;
+const holding=()=>state?.online&&!state.resting&&state.game?.turn===1&&writing()&&!state.retry;
 // Only a renewable yes/no signal leaves the browser. No text until Send.
 function signalDraft(force=false){
   const h=state?.game;
   if(!h)return;
-  const on=!!(state.online&&!h.result&&writing()&&!document.hidden);
+  const occupied=h.result?(typing()||revealChoice)&&(state.canSpeak||state.speaking):writing();
+  const on=!!(state.online&&!state.resting&&occupied&&!document.hidden);
   const key=on?h.num+':'+state.seq:'';
   if(key===lastDraft&&!(force&&on))return;
   lastDraft=key;
@@ -79,7 +80,8 @@ function feed(){
   f.dataset.tab=tab;
   f.replaceChildren();
   $('logTab').className=tab==='log'?'active':'';
-  $('talkTab').className=tab==='talk'?'active':'';
+  $('talkTab').classList.toggle('active',tab==='talk');
+  if(tab==='talk')$('talkTab').classList.remove('unread');
   $('talkbox').hidden=!state.online;
   $('invite').hidden=state.online||tab!=='talk';
   $('inviteBtn').textContent=state.model?'开启桌边聊天':'配置模型接口';
@@ -93,11 +95,14 @@ function feed(){
       const rows=s.split('；');
       put(d,'summary',s.split('：')[0]+'　'+rows.at(-1));
       rows.forEach(line=>put(d,'div',line,'event'));
-      flips(Number(s.match(/\d+/)?.[0])).forEach(line=>put(d,'div',line,'event'));
+      const n=Number(s.match(/\d+/)?.[0]);
+      flips(n).forEach(line=>put(d,'div',line,'event'));
+      reviewDesk.link(d,n);
     });
     put(f,'small','第 '+h.num+' 手　/　'+h.street);
     h.history.forEach(line=>put(f,'div',line,'event'));
     flips(h.num).forEach(line=>put(f,'div',line,'event'));
+    if(h.result)reviewDesk.link(f,h.num);
   }else{
     const replies=Math.max(0,state.jobs-(state.automatic&&!state.spoken?1:0));
     if(!state.chat.length&&!pending&&!replies)put(f,'p',!state.online?(state.model?'打开桌边聊天，即可给对手发消息。':'当前是本地对局。\n配置模型接口后可以和对手聊天。'):
@@ -139,6 +144,9 @@ function chatControls(){
   $('level').textContent=personal?'模型局':level+'局';
   $('opponentMode').title=personal?'牌桌设置 · 每步 1 次请求，随时可拨回'+level+'档':'牌桌设置 · 当前难度：'+level;
   $('opponentMode').setAttribute('aria-label',$('level').textContent+'，打开牌桌设置');
+  $('agreement').hidden=!state.agreement;
+  $('agreement').textContent=state.agreement||'';
+  $('pauseTable').setAttribute('aria-pressed',String(state.resting));
   $('apiSummary').textContent=state.model||'未配置 · 可选';
   $('apiOpen').title=state.endpoint||'自填 API 以启用模型出牌和桌边聊天';
   $('onlineNow').hidden=!state.model||personal;
@@ -157,8 +165,12 @@ function chatControls(){
   $('allowance').textContent=state.keyUsed?'本手已用':'每手最多 1 次';
   $('hint').textContent=state.beat==='heard'?'已收到 · 可以继续出牌':personal?'每步 1 次 · 连发可合并':'连发可合并 · 回车发送';
   $('hint').title=modelName()+'　/　回车发送，Shift + 回车换行';
+  const together=showWithWords();
+  $('reply').firstChild.nodeValue=together?'一起发 ':'发送 ';
+  $('line').placeholder=together?'输入文字，回车时同时亮牌…':'跟对手说点什么…';
+  if(together)$('hint').textContent='随话亮 '+h.holes[0].filter((_,i)=>revealChoice&(1<<i)).map(cardName).join(' ');
   $('mode').title=state.online?modelName():'';
-  $('mode').textContent=personal?modelName():
+  $('mode').textContent=state.resting?'已暂停':personal?modelName():
     !state.online?'本地对局':state.busy?'模型思考中':state.initiative?'模型参与关键牌':'可聊天';
   $('title').textContent=personal?'模型':level;
 }
@@ -174,12 +186,13 @@ function thinkTime(){
   return Math.round(920+look+beat+hesitation);
 }
 function canPlay(){
-  return state?.game?.turn===1&&(state.game.mode!=='ai'||state.baseMode&&state.jobs<4)&&!document.hidden&&
+  return state?.game?.turn===1&&!state.resting&&(state.game.mode!=='ai'||state.baseMode&&state.jobs<4)&&!document.hidden&&
     !busy&&!state.busy&&!state.waitingReply&&!state.retry&&!document.querySelector('dialog[open]')&&
     !holding();
 }
 function canSpeak(){
-  return state?.canSpeak&&!busy&&!document.hidden&&!writing()&&!document.querySelector('dialog[open]');
+  return state?.canSpeak&&!busy&&!document.hidden&&!writing()&&!revealChoice&&
+    !(state.game.result&&typing())&&!document.querySelector('dialog[open]');
 }
 function schedule(){
   clearTimeout(timer);clearTimeout(speakTimer);
@@ -190,7 +203,7 @@ function schedule(){
       const next=await api('speak');
       if(!busy&&next.seq===state.seq&&next.revision>state.revision)applyState(next);
     }catch{/* A newer play takes priority over a passing remark. */}
-  },2100+Math.random()*2600);
+  },state.game.result?1350+Math.random()*950:2100+Math.random()*2600);
 }
 document.addEventListener('visibilitychange',()=>{signalDraft();schedule()});
 function composingChanged(){
@@ -211,16 +224,23 @@ function talk(move){
   tab='talk';pending=line;paused=false;
   feed();
   field.focus({preventScroll:true});
-  send(move?'move':'reply',{line});
+  const reveal=!move&&showWithWords()?pickedCards():{};
+  send(move?'move':'reply',{line,review:reviewDesk.reference(line),...reveal});
 }
 // Only the confirmed positions go to the dealer. A selection stays on this page.
 let revealChoice=0;
+function showWithWords(){
+  return state.showWithWords&&state.online&&!state.resting&&state.game.result&&!state.game.show&&revealChoice;
+}
+function pickedCards(){
+  return {hand:state.game.num,cards:['none','first','second','both'][revealChoice]};
+}
 function updatePockets(){
   const h=state.game;
   document.querySelectorAll('#me .cards .card').forEach((node,i)=>{
     const name=cardName(h.holes[0][i]);
     const shown=!!state.shown?.[i];
-    const selectable=!!(h.result&&!h.show&&state.shown&&!shown);
+    const selectable=!!(!state.resting&&h.result&&!h.show&&state.shown&&!shown);
     const chosen=!!(revealChoice&(1<<i));
     node.classList.toggle('publicCard',shown);
     node.classList.toggle('pickable',selectable);
@@ -237,7 +257,7 @@ function updatePockets(){
     node.onclick=()=>{
       if(busy||state.game.num!==h.num)return;
       revealChoice^=1<<i;
-      controls();
+      signalDraft();controls();chatControls();schedule();
     };
     node.onkeydown=e=>{
       if(e.key==='Enter'||e.key===' '){
@@ -248,11 +268,42 @@ function updatePockets(){
 }
 function confirmReveal(){
   if(!revealChoice||busy)return;
-  const cards=['none','first','second','both'][revealChoice];
   const react=state.online&&state.react;
   if(react)tab='talk';
-  send('show',{hand:state.game.num,cards,react});
+  send('show',{...pickedCards(),react});
 }
+function matchWinner(m){
+  return m.net>0?'这局你赢了':m.net<0?'这局对手赢了':'这局平分秋色';
+}
+const netText=n=>(n>0?'+':'')+number(n);
+function renderScore(){
+  const m=state.match,h=state.game;
+  const id='第 '+String(h.num).padStart(2,'0')+' 手';
+  $('hand').textContent=id;
+  $('matchEnd').hidden=!m?.end;
+  if(!m)return;
+  const index=h.num-m.first+1;
+  if(m.end)put($('hand'),'span','本局结束');
+  else if(m.limit){
+    if(index===m.limit)put($('hand'),'span','最后一手');
+    else if(m.first===1)$('hand').textContent='第 '+String(index).padStart(2,'0')+' / '+m.limit+' 手';
+    else put($('hand'),'span','本局 '+index+'/'+m.limit);
+  }
+  const [won,lost,split]=m.tally;
+  $('hand').title='本局记分 · 已打 '+m.done+' 手 · 你 '+netText(m.net);
+  $('hand').setAttribute('aria-label',id+'，'+$('hand').title);
+  $('scoreRange').textContent='本 局　/　每人起始 '+number(m.chips)+(m.limit?'　·　最多 '+m.limit+' 手':'　·　不限手数');
+  $('scoreTitle').textContent=m.end?matchWinner(m):'本局已打 '+m.done+' 手';
+  $('yourScore').textContent=number(m.chips+m.net);
+  $('opponentScore').textContent=number(m.chips-m.net);
+  $('yourNet').textContent=netText(m.net);
+  $('opponentNet').textContent=netText(-m.net);
+  $('scoreCount').textContent='你赢 '+won+' 手　·　对手赢 '+lost+' 手　·　平手 '+split;
+  $('scoreNote').textContent=m.end?(m.end==='筹码用尽'?'第 '+m.done+' 手，'+(m.net>0?'对手':'你')+'的筹码用完了。':'约好的 '+m.done+' 手打完了。')+'原桌再来，聊天和牌谱都留着。':
+    (h.result?'':'这手还没结算，底池里的筹码先不算输赢。')+(m.limit?'最多打 '+m.limit+' 手，到时比谁剩得多。':'谁先输光，这局就结束。');
+  if(m.end)$('matchEnd').textContent=matchWinner(m)+'　·　'+m.done+' 手　你 '+number(m.chips+m.net)+'  /  对手 '+number(m.chips-m.net);
+}
+$('hand').onclick=()=>{if(state?.match&&state.game)$('scoreSheet').showModal()};
 function controls(){
   const h=state.game,o=h.legal;
   updatePockets();
@@ -278,7 +329,7 @@ function controls(){
     button('pause','等我说一句',listen);
     if(hybrid())button('fast','这步先快打',()=>send('fast')).title='用本地建议出牌，已经发出的调用仍会消耗额度。';
   }else if(h.result){
-    const bust=Math.min(...h.stacks)===0;
+    const end=state.match.end;
     const mine=(state.shown||[]).filter(Boolean),theirs=h.holes[1].filter(Boolean);
     const canShow=!h.show&&state.shown&&mine.length<2;
     const waiting=state.beat==='heard'||state.beat==='reply';
@@ -292,8 +343,13 @@ function controls(){
       caption=picked+'　·　'+(state.online&&state.react?'亮牌接话 1 次请求':'只亮牌');
       button('showCards',revealChoice===3?'两张都亮':'亮这一张',confirmReveal);
     }
-    $('caption').textContent=caption+(bust?'　·　本桌结束':'');
-    button('next',bust?'重新开桌':waiting?'先发下一手　→':'下一手　→',bust?openSettings:()=>send('next'),'gold');
+    $('caption').textContent=caption;
+    if(!revealChoice)button('lookBack','回看',()=>reviewDesk.open(h.num));
+    if(end)button('next','原桌再来一局　→',()=>send('rematch'),'gold').title='每人重新带 '+number(state.match.chips)+'，保留聊天、回看和打法约定';
+    else{
+      const last=state.match.limit===state.match.done+1;
+      button('next',last?'最后一手　→':waiting?'先发下一手　→':'下一手　→',()=>send('next'),'gold');
+    }
   }else if(h.turn===1){
     const personal=h.mode==='ai';
     if(personal){
@@ -324,7 +380,7 @@ function controls(){
 function render(){
   const h=state.game;
   const phase=h.show?(h.history.some(s=>s.includes('全下'))?'全下摊牌':'摊牌'):h.street;
-  $('hand').textContent='第 '+String(h.num).padStart(2,'0')+' 手';
+  renderScore();
   const steps=['翻牌前','翻牌','转牌','河牌','摊牌'];
   const index=h.show?4:steps.indexOf(h.street);
   const track=$('rounds');track.replaceChildren();
@@ -337,16 +393,18 @@ function render(){
   $('saved').textContent=state.notice||'牌谱已保存';
   $('saved').title=state.record;
   controls();feed();
-  try{feedback()}catch(e){console.error('桌面动效未完成',e)}
+  try{feedback();roomTone.play(state)}catch(e){console.error('桌面动效未完成',e)}
   schedule();
 }
 let talkTimer;
 function showTableTalk(prior){
   const h=state.game,last=state.chat.at(-1),note=$('tableTalk');
-  if(!state.online||h.result||h.num!==prior?.game?.num){
+  if(!state.online||h.num!==prior?.game?.num||state.resting){
     note.hidden=true;clearTimeout(talkTimer);return;
   }
-  if(!last||last[0]!==h.num||last[1]!=='对手'||last[2]===prior.chat.at(-1)?.[2])return;
+  if(h.result&&!prior.game.result){note.hidden=true;clearTimeout(talkTimer)}
+  if(!last||last[0]!==h.num||last[1]!=='对手'||!last[2]||
+      (state.chat.length===prior.chat.length&&last[2]===prior.chat.at(-1)?.[2]))return;
   if(tab==='talk'){note.hidden=true;return}
   $('talkTab').classList.add('unread');
   clearTimeout(talkTimer);
@@ -356,7 +414,7 @@ function showTableTalk(prior){
 function applyState(next,full=false){
   const prior=state;
   state=next;
-  if(prior?.game?.num!==state.game?.num||!state.game?.result||state.game.show)revealChoice=0;
+  if(prior?.game?.num!==state.game?.num||!state.game?.result||state.game.show||state.resting)revealChoice=0;
   else state.shown?.forEach((c,i)=>{
     if(!c)return;
     revealChoice&=~(1<<i);
@@ -371,7 +429,15 @@ function applyState(next,full=false){
   if(!state?.game){openSettings();return}
   if($('settings').open&&!prior?.game)$('settings').close();
   if(prior?.game&&prior.online!==state.online)tab=state.online?'talk':'log';
-  if(prior?.game?.mode!==state.game.mode)paused=false;
+  if(prior?.game?.mode!==state.game.mode||prior?.resting!==state.resting)paused=false;
+  if(prior?.resting!==state.resting){
+    const rest=!!state.resting;
+    $('restBar').hidden=!rest;
+    document.querySelector('.play').classList.toggle('resting',rest);
+    document.querySelector('.stage').inert=rest;
+    $('turnbar').setAttribute('aria-hidden',String(rest));
+    if(rest){$('tableTalk').hidden=true;clearTimeout(speakTimer)}
+  }
   showTableTalk(prior);
   if(prior?.game?.num!==state.game.num) {paused=false;released=false}
   signalDraft();
@@ -382,7 +448,7 @@ function applyState(next,full=false){
     render();
   }else{
     // Don't reset the wager draft, an in-progress composition or the cards for a chat.
-    if((prior.online!==state.online||prior.react!==state.react||prior.initiative!==state.initiative||prior.game.mode!==state.game.mode||prior.spoken!==state.spoken||
+    if((prior.resting!==state.resting||prior.online!==state.online||prior.react!==state.react||prior.initiative!==state.initiative||prior.game.mode!==state.game.mode||prior.spoken!==state.spoken||
         prior.waitingReply!==state.waitingReply||prior.beat!==state.beat)&&state.game.turn!==0)controls();
     if(tab==='talk'||prior.online!==state.online)feed();else chatControls();
     schedule();
@@ -392,21 +458,24 @@ async function send(cmd,args={}){
   if(busy)return;
   const online=['reply','move'].includes(cmd);
   busy=true;clearTimeout(timer);
-  if(cmd==='act'||cmd==='next')$('actions').classList.add('taking');
+  if(cmd==='act'||cmd==='next'||cmd==='rematch')$('actions').classList.add('taking');
   try{
     let next=await api(cmd,args);
+    if(cmd==='new'||online||cmd==='online')reviewDesk.clear();
     if(cmd==='new'||!state?.game){
-      if(cmd==='new')$('line').value='';
+      if(cmd==='new'){$('line').value='';$('talkTab').classList.remove('unread')}
       tab=next.online?'talk':'log';
     }
     pending='';busy=false;
-    applyState(next,!online&&!['online','initiative','personal','banter','react'].includes(cmd));
+    applyState(next,!online&&!['online','initiative','personal','banter','react','pause_table','resume_table'].includes(cmd));
   }catch(e){
     toast(e instanceof TypeError?'连接中断，请确认消息是否发出。':e.message);
     pending='';
     try{
       const latest=await api('state');
-      const accepted=online&&latest.seq!==state?.seq&&latest.chat.at(-1)?.[2]===args.line;
+      const accepted=online&&latest.seq!==state?.seq&&(args.cards
+        ?latest.chat.some(([n,who,s],i)=>n===args.hand&&who==='玩家'&&s===args.line&&latest.reveals?.[i])
+        :latest.chat.at(-1)?.[2]===args.line);
       if(online&&!accepted&&args.line&&!$('line').value)$('line').value=args.line;
       busy=false;applyState(latest,!['online','initiative','personal','banter','react','reply'].includes(cmd));
     }catch{
@@ -445,6 +514,7 @@ async function setApi(clear){
     const next=clear?await api('disconnect'):await api('configure',{
       url:$('apiUrl').value,model:$('apiModel').value,apiKey:$('apiKey').value
     });
+    reviewDesk.clear();
     if(next.game)applyState(next);
     else state=next;
     if($('settings').open){
@@ -468,6 +538,14 @@ $('setupApi').onclick=$('apiOpen').onclick=editApi;
 $('saveApi').onclick=()=>setApi(false);
 $('forgetApi').onclick=()=>setApi(true);
 $('onlineNow').onclick=()=>send('online',{on:!state.online});
+let chips=1000,limit=0;
+for(const group of ['buyin','length']){
+  for(const b of $(group).querySelectorAll('button'))b.onclick=()=>{
+    if(group==='buyin')chips=Number(b.dataset.value);
+    else limit=Number(b.dataset.value);
+    configure();
+  };
+}
 function configure(){
   $('modes').querySelectorAll('button').forEach(b=>{
     b.classList.toggle('chosen',b.dataset.choice===choice);
@@ -484,11 +562,16 @@ function configure(){
   const use=personal?'每个决定请求一次模型，可随时拨回'+names[choice]+'档。':
     on?'本地算法快打，模型可参与聊天和出牌。':'纯本地对局，无需网络。可随时在设置里启用模型。';
   $('cost').textContent=use+((on||personal)?'\n模型服务商可能按使用量收费。':'')+(state.game?'\n换桌会结束当前牌局，保留牌谱。':'');
-  $('start').textContent=(personal?'模型局':names[choice])+'入座 · 1,000 练习筹码';
+  for(const [group,option] of [['buyin',chips],['length',limit]]){
+    for(const b of $(group).querySelectorAll('button'))b.setAttribute('aria-pressed',String(Number(b.dataset.value)===option));
+  }
+  $('ruleHint').textContent='每人 '+chips/10+' 个大盲 · '+(limit?'到时比谁剩得多，输光就停':'谁先输光，这局就结束');
+  $('start').textContent=(personal?'模型局':names[choice])+'入座 · '+number(chips)+' 练习筹码';
 }
 function openSettings(){
   if(busy||!state)return;
   choice=state.baseMode||'mid';
+  chips=state.match.chips;limit=state.match.limit;
   $('online').checked=!!state.model&&state.baseOnline;
   $('auto').checked=state.baseAuto;
   $('tease').checked=state.banter;
@@ -533,7 +616,7 @@ $('modes').querySelectorAll('button').forEach(b=>b.onclick=()=>{choice=b.dataset
 $('online').onchange=$('auto').onchange=$('sitPersonal').onchange=configure;
 $('start').onclick=()=>{
   if(busy)return;
-  $('settings').close();send('new',{mode:choice,online:$('online').checked||$('sitPersonal').checked,initiative:$('auto').checked,
+  $('settings').close();send('new',{mode:choice,chips,limit,online:$('online').checked||$('sitPersonal').checked,initiative:$('auto').checked,
     personal:$('sitPersonal').checked,banter:$('tease').checked});
 };
 $('logTab').onclick=()=>{tab='log';feed()};
@@ -545,12 +628,17 @@ $('personal').onclick=()=>{
 };
 $('react').onclick=()=>send('react',{on:!state.react});
 $('banter').onclick=()=>send('banter',{on:!state.banter});
+$('pauseTable').onclick=()=>{
+  options.close();
+  send(state.resting?'resume_table':'pause_table');
+};
+$('resumeTable').onclick=()=>send('resume_table');
 $('reply').onclick=()=>talk(false);
 $('initiative').onclick=()=>send('initiative',{on:!state.initiative});
 $('line').oninput=composingChanged;
 $('line').oncompositionstart=()=>{composing=true;composingChanged()};
 $('line').oncompositionend=()=>{composing=false;composingChanged()};
-$('line').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();talk(false)}};
+$('line').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&!e.repeat&&e.keyCode!==229){e.preventDefault();talk(false)}};
 let lastPoll=0;
 setInterval(async()=>{
   if(busy||checking||Date.now()-lastPoll<(state?.busy?120:state?.jobs||state?.speaking?240:4800))return;
@@ -568,4 +656,4 @@ setInterval(async()=>{
 document.querySelectorAll('dialog').forEach(el=>el.addEventListener('close',()=>{if(state?.game)schedule()}));
 $('help').addEventListener('click',()=>clearTimeout(timer));
 $('choose').addEventListener('click',()=>clearTimeout(timer));
-send('state');
+window.addEventListener('DOMContentLoaded',()=>send('state'));
